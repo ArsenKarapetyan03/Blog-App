@@ -25,6 +25,7 @@ export class User extends Model<
 	declare email: string;
 	declare password: string;
 	declare stripeCustomerId: CreationOptional<string | null>;
+	declare stripeAccountId: CreationOptional<string | null>;
 
 	declare Posts?: NonAttribute<Post[]>;
 	declare Comments?: NonAttribute<Comment[]>;
@@ -37,7 +38,6 @@ export class User extends Model<
 	declare IncomingRequests?: NonAttribute<User[]>;
 	declare OutgoingRequests?: NonAttribute<User[]>;
 	declare Orders?: NonAttribute<Order[]>;
-	declare SellerBalance?: NonAttribute<SellerBalance>;
 
 	declare static associations: {
 		Posts: Association<User, Post>;
@@ -51,7 +51,6 @@ export class User extends Model<
 		IncomingRequests: Association<User, User>;
 		OutgoingRequests: Association<User, User>;
 		Orders: Association<User, Order>;
-		SellerBalance: Association<User, SellerBalance>;
 	};
 
 	get Friends(): NonAttribute<User[]> {
@@ -84,6 +83,11 @@ export class User extends Model<
 					allowNull: true,
 					unique: true,
 				},
+				stripeAccountId: {
+					type: DataTypes.STRING,
+					allowNull: true,
+					unique: true,
+				},
 			},
 			{sequelize, modelName: "User"}
 		);
@@ -91,11 +95,6 @@ export class User extends Model<
 
 	static configureAssociations() {
 		const registry = this.sequelize!.models;
-
-		this.hasOne(registry.SellerBalance as any, {
-			foreignKey: "userId",
-			as: "SellerBalance",
-		});
 
 		this.hasMany(registry.Post as any, {
 			foreignKey: "userId",

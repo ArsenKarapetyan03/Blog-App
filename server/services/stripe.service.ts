@@ -6,7 +6,9 @@ import type { Order } from "@/models/order.js";
 import { AppError } from "@/utils/ErrorHandlers/app.error.js";
 import type { PriceInterval, PriceType, Price } from "@/models/price.js";
 import type { Product } from "@/models/product.js";
+import { User } from "@/models/user.js";
 import {
+	ensureStripeConnectedAccount,
 	fulfillOrderAndCreditSeller,
 	handleChargeRefunded,
 	handleSubscriptionInvoiceFailed,
@@ -15,6 +17,20 @@ import {
 	syncSubscriptionFromStripe,
 	updatePendingOrderStatus
 } from "@/services/Helpers/stripe.helper.js";
+
+export type RecurringIntervalKey = "day" | "week" | "month" | "year";
+export type RecurringAmounts = Partial<Record<RecurringIntervalKey, number>>;
+
+const RECURRING_INTERVALS: RecurringIntervalKey[] = ["day", "week", "month", "year"];
+
+const PLATFORM_FEE_PERCENT = 10;
+
+interface SellerStatus {
+	hasSellerAccount: boolean;
+	isOnboardingComplete: boolean;
+	payoutsEnabled: boolean;
+	stripeAccountId: User["stripeAccountId"];
+}
 
 interface CheckoutItemInput {
 	priceId: string;
@@ -31,11 +47,6 @@ interface CancelCheckoutParams {
 	orderId: number;
 }
 
-export type RecurringIntervalKey = "day" | "week" | "month" | "year";
-export type RecurringAmounts = Partial<Record<RecurringIntervalKey, number>>;
-
-const RECURRING_INTERVALS: RecurringIntervalKey[] = ["day", "week", "month", "year"];
-
 interface CreateProductParams {
 	userId: number;
 	name: string;
@@ -44,6 +55,11 @@ interface CreateProductParams {
 	currency: string;
 	allowRecurring?: boolean;
 	recurringAmounts?: RecurringAmounts | undefined;
+}
+
+interface ArchiveProductParams {
+	productId: number;
+	userId: number;
 }
 
 export interface UpdateProductParams {
@@ -57,14 +73,91 @@ export interface UpdateProductParams {
 	recurringAmounts?: RecurringAmounts;
 }
 
-interface ArchiveProductParams {
-	productId: number;
-	userId: number;
-}
-
 const statusMap = await db.OrderStatus.getStatusMap();
 
 export const stripeService = {
+	getSellerStripeBalance: async (userId: number) => {
+		const user = await db.User.findByPk(userId);
+		if (!user?.stripeAccountId) {
+			return { available: 0, pending: 0, currency: "usd" };
+		}
+
+		const balance = await stripe.balance.retrieve(
+			{},
+			{ stripeAccount: user.stripeAccountId }
+		);
+
+		const currency =
+			balance.available[0]?.currency ??
+			balance.pending[0]?.currency ??
+			"usd";
+
+		const availableAmount = balance.available
+			.filter((b) => b.currency === currency)
+			.reduce((sum, b) => sum + b.amount, 0);
+
+		const pendingAmount = balance.pending
+			.filter((b) => b.currency === currency)
+			.reduce((sum, b) => sum + b.amount, 0);
+
+		return {
+			availableAmount,
+			pendingAmount,
+			currency,
+		};
+	},
+
+	createSellerOnboardingLink: async (userId: number | string): Promise<string> => {
+		const stripeAccountId = await ensureStripeConnectedAccount(userId);
+
+		const accountLink = await stripe.accountLinks.create({
+			account: stripeAccountId,
+			refresh_url: `${process.env.FRONTEND_URL}/my-products?onboarding=refresh`,
+			return_url: `${process.env.FRONTEND_URL}/my-products?onboarding=complete`,
+			type: "account_onboarding",
+		});
+
+		return accountLink.url;
+	},
+
+	checkSellerAccountStatus: async (userId: number): Promise<SellerStatus> => {
+		const user = await db.User.findByPk(userId, {
+			attributes: ["id", "stripeAccountId"],
+		});
+
+		if (!user) {
+			throw new AppError("User not found", 404);
+		}
+
+		if (!user.stripeAccountId) {
+			return {
+				hasSellerAccount: false,
+				isOnboardingComplete: false,
+				payoutsEnabled: false,
+				stripeAccountId: null,
+			};
+		}
+
+		const account = await stripe.v2.core.accounts.retrieve(user.stripeAccountId, {
+			include: ["configuration.merchant", "requirements"],
+		});
+
+		const cardPaymentsStatus =
+			account.configuration?.merchant?.capabilities?.card_payments?.status;
+
+		const hasPendingRequirements =
+			(account.requirements?.entries?.length ?? 0) > 0;
+
+		const payoutsEnabled = cardPaymentsStatus === "active";
+
+		return {
+			hasSellerAccount: true,
+			isOnboardingComplete: payoutsEnabled && !hasPendingRequirements,
+			payoutsEnabled,
+			stripeAccountId: user.stripeAccountId,
+		};
+	},
+
 	createProduct: async (productParams: CreateProductParams): Promise<{ product: Product; prices: Price[] }> => {
 		const {
 			userId,
@@ -76,36 +169,55 @@ export const stripeService = {
 			recurringAmounts,
 		} = productParams;
 
+		const user = await db.User.findByPk(userId, {
+			attributes: ["id", "stripeAccountId"],
+		});
+
+		if (!user?.stripeAccountId) {
+			throw new AppError("Please connect your Stripe account before creating products.", 400);
+		}
+
+		const stripeAccountOptions = { stripeAccount: user.stripeAccountId };
+
 		const transaction = await sequelize.transaction();
 		let stripeProduct: Stripe.Product | null = null;
 
 		try {
-			stripeProduct = await stripe.products.create({
-				name,
-				...(description ? {description} : {}),
-				metadata: {
-					userId: String(userId),
+			stripeProduct = await stripe.products.create(
+				{
+					name,
+					...(description ? { description } : {}),
+					metadata: {
+						userId: String(userId),
+					},
 				},
-			});
+				stripeAccountOptions
+			);
 
-			const oneTimeStripePrice = await stripe.prices.create({
-				product: stripeProduct.id,
-				unit_amount: unitAmount,
-				currency,
-			});
+			const oneTimeStripePrice = await stripe.prices.create(
+				{
+					product: stripeProduct.id,
+					unit_amount: unitAmount,
+					currency,
+				},
+				stripeAccountOptions
+			);
 
 			const recurringStripePrices = allowRecurring
 				? await Promise.all(
 					RECURRING_INTERVALS.map((interval) =>
-						stripe.prices.create({
-							product: stripeProduct!.id,
-							unit_amount: recurringAmounts?.[interval] ?? unitAmount,
-							currency,
-							recurring: {
-								interval,
-								interval_count: 1,
+						stripe.prices.create(
+							{
+								product: stripeProduct!.id,
+								unit_amount: recurringAmounts?.[interval] ?? unitAmount,
+								currency,
+								recurring: {
+									interval,
+									interval_count: 1,
+								},
 							},
-						})
+							stripeAccountOptions
+						)
 					)
 				)
 				: [];
@@ -118,7 +230,7 @@ export const stripeService = {
 					description: description ?? null,
 					active: true,
 				},
-				{transaction}
+				{ transaction }
 			);
 
 			const pricePayloads = [
@@ -144,28 +256,17 @@ export const stripeService = {
 				})),
 			];
 
-			const prices = await db.Price.bulkCreate(pricePayloads, {transaction});
-
-			await db.SellerBalance.findOrCreate({
-				where: {userId},
-				defaults: {
-					userId,
-					availableAmount: 0,
-					pendingAmount: 0,
-					currency: oneTimeStripePrice.currency,
-				},
-				transaction,
-			});
+			const prices = await db.Price.bulkCreate(pricePayloads, { transaction });
 
 			await transaction.commit();
 
-			return {product, prices};
+			return { product, prices };
 		} catch (error) {
 			await transaction.rollback();
 
 			if (stripeProduct) {
 				await stripe.products
-					.update(stripeProduct.id, {active: false})
+					.update(stripeProduct.id, { active: false }, stripeAccountOptions)
 					.catch((err) =>
 						console.error("Failed to archive orphaned Stripe product:", err)
 					);
@@ -175,16 +276,26 @@ export const stripeService = {
 		}
 	},
 
-	archiveProduct: async ({productId, userId}: ArchiveProductParams) => {
+	archiveProduct: async ({ productId, userId }: ArchiveProductParams) => {
+		const user = await db.User.findByPk(userId, {
+			attributes: ["id", "stripeAccountId"],
+		});
+
+		if (!user?.stripeAccountId) {
+			throw new AppError("Seller Stripe account not found", 400);
+		}
+
+		const stripeAccountOptions = { stripeAccount: user.stripeAccountId };
+
 		const product = await db.Product.findOne({
-			where: {id: productId, userId},
+			where: { id: productId, userId },
 			include: [
 				{
 					model: db.Price,
 					as: "Prices",
-					where: {active: true},
-					required: false
-				}
+					where: { active: true },
+					required: false,
+				},
 			],
 		});
 
@@ -202,18 +313,26 @@ export const stripeService = {
 		try {
 			await Promise.all(
 				activePrices.map((price: any) =>
-					stripe.prices.update(price.stripePriceId, {active: false})
+					stripe.prices.update(
+						price.stripePriceId,
+						{ active: false },
+						stripeAccountOptions
+					)
 				)
 			);
 
-			await stripe.products.update(product.stripeProductId, {active: false});
-
-			await db.Price.update(
-				{active: false},
-				{where: {productId: product.id, active: true}, transaction}
+			await stripe.products.update(
+				product.stripeProductId,
+				{ active: false },
+				stripeAccountOptions
 			);
 
-			await product.update({active: false}, {transaction});
+			await db.Price.update(
+				{ active: false },
+				{ where: { productId: product.id, active: true }, transaction }
+			);
+
+			await product.update({ active: false }, { transaction });
 
 			await transaction.commit();
 
@@ -222,8 +341,10 @@ export const stripeService = {
 			await transaction.rollback();
 
 			await stripe.products
-				.update(product.stripeProductId, {active: true})
-				.catch((err) => console.error("Failed to rollback Stripe product archive:", err));
+				.update(product.stripeProductId, { active: true }, stripeAccountOptions)
+				.catch((err) =>
+					console.error("Failed to rollback Stripe product archive:", err)
+				);
 
 			throw error;
 		}
@@ -240,6 +361,16 @@ export const stripeService = {
 			allowRecurring,
 			recurringAmounts,
 		} = productParams;
+
+		const user = await db.User.findByPk(userId, {
+			attributes: ["id", "stripeAccountId"],
+		});
+
+		if (!user?.stripeAccountId) {
+			throw new AppError("Seller Stripe account not found", 400);
+		}
+
+		const stripeAccountOptions = { stripeAccount: user.stripeAccountId };
 
 		const product = await db.Product.findOne({
 			where: { id: productId, userId },
@@ -331,10 +462,14 @@ export const stripeService = {
 
 		try {
 			if (isProductInfoChanged) {
-				await stripe.products.update(product.stripeProductId, {
-					...(name !== undefined ? { name } : {}),
-					...(description !== undefined ? { description: description ?? "" } : {}),
-				});
+				await stripe.products.update(
+					product.stripeProductId,
+					{
+						...(name !== undefined ? { name } : {}),
+						...(description !== undefined ? { description: description ?? "" } : {}),
+					},
+					stripeAccountOptions
+				);
 
 				await product.update(
 					{
@@ -354,11 +489,14 @@ export const stripeService = {
 					pricesToArchive.push(currentOneTime);
 				}
 
-				const newOneTimeStripe = await stripe.prices.create({
-					product: product.stripeProductId,
-					unit_amount: targetOneTimeAmount,
-					currency: targetCurrency,
-				});
+				const newOneTimeStripe = await stripe.prices.create(
+					{
+						product: product.stripeProductId,
+						unit_amount: targetOneTimeAmount,
+						currency: targetCurrency,
+					},
+					stripeAccountOptions
+				);
 				createdStripePrices.push(newOneTimeStripe);
 
 				newPricePayloads.push({
@@ -393,12 +531,15 @@ export const stripeService = {
 							pricesToArchive.push(existing);
 						}
 
-						const newRecurringStripe = await stripe.prices.create({
-							product: product.stripeProductId,
-							unit_amount: desired.amount,
-							currency: desired.currency,
-							recurring: { interval, interval_count: 1 },
-						});
+						const newRecurringStripe = await stripe.prices.create(
+							{
+								product: product.stripeProductId,
+								unit_amount: desired.amount,
+								currency: desired.currency,
+								recurring: { interval, interval_count: 1 },
+							},
+							stripeAccountOptions
+						);
 						createdStripePrices.push(newRecurringStripe);
 
 						newPricePayloads.push({
@@ -418,7 +559,7 @@ export const stripeService = {
 			if (pricesToArchive.length > 0) {
 				await Promise.all(
 					pricesToArchive.map((p) =>
-						stripe.prices.update(p.stripePriceId, { active: false })
+						stripe.prices.update(p.stripePriceId, { active: false }, stripeAccountOptions)
 					)
 				);
 
@@ -447,7 +588,7 @@ export const stripeService = {
 				await Promise.all(
 					createdStripePrices.map((sp) =>
 						stripe.prices
-							.update(sp.id, { active: false })
+							.update(sp.id, { active: false }, stripeAccountOptions)
 							.catch((err) =>
 								console.error("Failed to archive orphaned Stripe price:", err)
 							)
@@ -459,15 +600,19 @@ export const stripeService = {
 		}
 	},
 
-	refundPayment: async (paymentIntentId: string) => {
+	refundPayment: async (paymentIntentId: string, stripeAccountId?: string) => {
 		if (!paymentIntentId) {
 			throw new AppError("Payment intent ID is required for refund", 400);
 		}
 
 		try {
-			const refund = await stripe.refunds.create({
-				payment_intent: paymentIntentId,
-			});
+			const refund = await stripe.refunds.create(
+				{
+					payment_intent: paymentIntentId,
+					refund_application_fee: true,
+				},
+				stripeAccountId ? { stripeAccount: stripeAccountId } : undefined
+			);
 
 			return {
 				refundId: refund.id,
@@ -482,7 +627,7 @@ export const stripeService = {
 		}
 	},
 
-	createCheckoutSession: async ({userId, items}: CreateCheckoutParams): Promise<string> => {
+	createCheckoutSession: async ({ userId, items }: CreateCheckoutParams): Promise<string> => {
 		const user = await db.User.findByPk(userId);
 		if (!user) {
 			throw new AppError("User not found", 404);
@@ -501,12 +646,19 @@ export const stripeService = {
 
 		const priceIds = Array.from(mergedQuantities.keys());
 		const prices = await db.Price.findAll({
-			where: {id: priceIds},
+			where: { id: priceIds },
 			include: [
 				{
 					model: db.Product,
 					as: "Product",
 					attributes: ["id", "userId", "active"],
+					include: [
+						{
+							model: db.User,
+							as: "Seller",
+							attributes: ["id", "stripeAccountId"],
+						},
+					],
 				},
 			],
 		});
@@ -514,6 +666,21 @@ export const stripeService = {
 		const firstPrice = prices[0];
 		if (!firstPrice || prices.length !== priceIds.length) {
 			throw new AppError("One or more prices were not found", 404);
+		}
+
+		const sellerId = firstPrice.Product!.userId;
+		const sellerStripeAccountId = firstPrice.Product!.Seller?.stripeAccountId;
+
+		if (!sellerStripeAccountId) {
+			throw new AppError("This seller has not completed Stripe payout setup", 400);
+		}
+
+		const hasMultipleSellers = prices.some((p) => p.Product?.userId !== sellerId);
+		if (hasMultipleSellers) {
+			throw new AppError(
+				"Please check out items from one seller at a time",
+				400
+			);
 		}
 
 		const hasRecurring = prices.some((p) => p.type === "recurring");
@@ -584,16 +751,7 @@ export const stripeService = {
 			};
 		});
 
-		let stripeCustomerId = user.stripeCustomerId;
-		if (!stripeCustomerId) {
-			const customer = await stripe.customers.create({
-				email: user.email,
-				name: user.name,
-				metadata: {userId: String(user.id)},
-			});
-			stripeCustomerId = customer.id;
-			await user.update({stripeCustomerId});
-		}
+		const applicationFeeAmount = Math.round((totalAmount * PLATFORM_FEE_PERCENT) / 100);
 
 		const transaction = await sequelize.transaction();
 		let order: Order;
@@ -606,17 +764,17 @@ export const stripeService = {
 					totalAmount,
 					currency: baseCurrency,
 				},
-				{transaction}
+				{ transaction }
 			);
 
 			await db.OrderItem.bulkCreate(
-				resolvedItems.map(({price, quantity}) => ({
+				resolvedItems.map(({ price, quantity }) => ({
 					orderId: order.id,
 					priceId: price.id,
 					quantity,
 					unitAmount: price.unitAmount,
 				})),
-				{transaction}
+				{ transaction }
 			);
 
 			await transaction.commit();
@@ -627,45 +785,85 @@ export const stripeService = {
 
 		const sharedMetadata = {
 			userId: String(user.id),
+			sellerId: String(sellerId),
 			orderId: String(order.id),
 		};
 
-		const session = await stripe.checkout.sessions.create({
-			customer: stripeCustomerId,
-			mode: hasRecurring ? "subscription" : "payment",
-			line_items: resolvedItems.map(({price, quantity}) => ({
-				price: price.stripePriceId,
-				quantity,
-			})),
-			client_reference_id: String(order.id),
-			metadata: sharedMetadata,
-			...(hasRecurring && {
-				subscription_data: {
-					metadata: sharedMetadata,
-				},
-			}),
-			success_url: hasRecurring
-				? `${process.env.FRONTEND_URL}/subscriptions?orderId=${order.id}`
-				: `${process.env.FRONTEND_URL}/orders?orderId=${order.id}`,
-			cancel_url: `${process.env.FRONTEND_URL}/products?cancel=true&orderId=${order.id}`,
-		});
+		const session = await stripe.checkout.sessions.create(
+			{
+				customer_email: user.email,
+				mode: hasRecurring ? "subscription" : "payment",
+				line_items: resolvedItems.map(({ price, quantity }) => ({
+					price: price.stripePriceId,
+					quantity,
+				})),
+				client_reference_id: String(order.id),
+				metadata: sharedMetadata,
+				...(hasRecurring
+					? {
+						subscription_data: {
+							application_fee_percent: PLATFORM_FEE_PERCENT,
+							metadata: sharedMetadata,
+						},
+					}
+					: {
+						payment_intent_data: {
+							application_fee_amount: applicationFeeAmount,
+							metadata: sharedMetadata,
+						},
+					}),
+				success_url: hasRecurring
+					? `${process.env.FRONTEND_URL}/subscriptions?orderId=${order.id}`
+					: `${process.env.FRONTEND_URL}/orders?orderId=${order.id}`,
+				cancel_url: `${process.env.FRONTEND_URL}/products?cancel=true&orderId=${order.id}`,
+			},
+			{
+				stripeAccount: sellerStripeAccountId,
+			}
+		);
 
 		if (!session.url) {
-			await order.update({statusId: statusMap.failed});
+			await order.update({ statusId: statusMap.failed });
 			throw new AppError("Failed to generate Stripe checkout URL", 500);
 		}
 
-		await order.update({stripeCheckoutSessionId: session.id});
+		await order.update({ stripeCheckoutSessionId: session.id });
 
 		return session.url;
 	},
 
-	cancelCheckoutSession: async ({userId, orderId}: CancelCheckoutParams): Promise<void> => {
+	cancelCheckoutSession: async ({ userId, orderId }: CancelCheckoutParams): Promise<void> => {
 		const order = await db.Order.findOne({
 			where: {
 				id: orderId,
 				userId,
 			},
+			include: [
+				{
+					model: db.OrderItem,
+					as: "Items",
+					limit: 1,
+					include: [
+						{
+							model: db.Price,
+							as: "Price",
+							include: [
+								{
+									model: db.Product,
+									as: "Product",
+									include: [
+										{
+											model: db.User,
+											as: "Seller",
+											attributes: ["id", "stripeAccountId"],
+										},
+									],
+								},
+							],
+						},
+					],
+				},
+			],
 		});
 
 		if (!order) {
@@ -677,20 +875,38 @@ export const stripeService = {
 			throw new AppError("Only pending orders can be cancelled", 400);
 		}
 
+		const sellerStripeAccountId =
+			order.Items?.[0]?.Price?.Product?.Seller?.stripeAccountId;
+
 		if (order.stripeCheckoutSessionId) {
 			try {
-				const session = await stripe.checkout.sessions.retrieve(order.stripeCheckoutSessionId);
+				const stripeOptions = sellerStripeAccountId
+					? { stripeAccount: sellerStripeAccountId }
+					: undefined;
+
+				const session = await stripe.checkout.sessions.retrieve(
+					order.stripeCheckoutSessionId,
+					{},
+					stripeOptions
+				);
 
 				if (session.status === "open") {
-					await stripe.checkout.sessions.expire(order.stripeCheckoutSessionId);
+					await stripe.checkout.sessions.expire(
+						order.stripeCheckoutSessionId,
+						{},
+						stripeOptions
+					);
 				}
 			} catch (error) {
-				console.error(`Failed to expire Stripe session ${order.stripeCheckoutSessionId}:`, error);
+				console.error(
+					`Failed to expire Stripe session ${order.stripeCheckoutSessionId}:`,
+					error
+				);
 			}
 		}
 
 		const cancelledStatusId = await db.OrderStatus.getIdByCode("cancelled");
-		await order.update({statusId: cancelledStatusId});
+		await order.update({ statusId: cancelledStatusId });
 	},
 
 	handleWebhookEvent: async (rawBody: Buffer, signature: string) => {
@@ -706,23 +922,25 @@ export const stripeService = {
 			throw new AppError(`Webhook signature verification failed: ${err.message}`, 400);
 		}
 
+		const connectedAccountId = event.account;
+
 		switch (event.type) {
 			case "checkout.session.completed": {
 				const session = event.data.object as Stripe.Checkout.Session;
 				if (session.payment_status === "paid") {
-					await fulfillOrderAndCreditSeller(session);
+					await fulfillOrderAndCreditSeller(session, connectedAccountId);
 				}
 				if (session.mode === "subscription") {
-					await initializeSubscriptionFromCheckout(session);
+					await initializeSubscriptionFromCheckout(session, connectedAccountId);
 				}
 				break;
 			}
 
 			case "checkout.session.async_payment_succeeded": {
 				const session = event.data.object as Stripe.Checkout.Session;
-				await fulfillOrderAndCreditSeller(session);
+				await fulfillOrderAndCreditSeller(session, connectedAccountId);
 				if (session.mode === "subscription") {
-					await initializeSubscriptionFromCheckout(session);
+					await initializeSubscriptionFromCheckout(session, connectedAccountId);
 				}
 				break;
 			}
@@ -740,7 +958,7 @@ export const stripeService = {
 			}
 
 			case "invoice.paid": {
-				await handleSubscriptionInvoicePaid(event.data.object as Stripe.Invoice);
+				await handleSubscriptionInvoicePaid(event.data.object as Stripe.Invoice, connectedAccountId);
 				break;
 			}
 

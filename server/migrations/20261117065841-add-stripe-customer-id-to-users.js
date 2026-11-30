@@ -8,9 +8,9 @@ export default {
             allowNull: true,
             unique: true,
         });
-    },
+    },Sequelize
 
-    async down(queryInterface, Sequelize) {
+    async down(queryInterface) {
         await queryInterface.removeColumn("Users", "stripeCustomerId");
     },
 };

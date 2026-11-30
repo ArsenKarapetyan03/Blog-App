@@ -3,38 +3,35 @@ import { AppError } from "@/utils/ErrorHandlers/app.error.js";
 import { stripe } from "@/lib/stripe.js";
 import { cancelAtPeriodEndSubscription, cancelSubscriptionNow } from "@/controllers/subscription.controller.js";
 
-export const subscriptionService = {
-	getSubscriptions: async () => {
-		return  await db.Product.findAll({
-			where: { active: true },
-			attributes: ["id", "name", "description"],
-			include: [
-				{
-					model: db.Price,
-					as: "Prices",
-					where: { active: true, type: "recurring" },
-					required: true,
-					attributes: [
-						"id",
-						"unitAmount",
-						"currency",
-						"interval",
-						"intervalCount",
-					],
-				},
-				{
-					model: db.User,
-					as: "Seller",
-					attributes: ["id", "name"],
-				}
-			],
-			order: [
-				["createdAt", "DESC"],
-				[{ model: db.Price, as: "Prices" }, "unitAmount", "ASC"]
-			],
-		});
-	},
+const findSubscriptionWithSeller = async (userId: number, subscriptionId: number) => {
+	return await db.Subscription.findOne({
+		where: {
+			id: subscriptionId,
+			userId,
+		},
+		include: [
+			{
+				model: db.Price,
+				as: "Price",
+				include: [
+					{
+						model: db.Product,
+						as: "Product",
+						include: [
+							{
+								model: db.User,
+								as: "Seller",
+								attributes: ["id", "stripeAccountId"],
+							},
+						],
+					},
+				],
+			},
+		],
+	});
+};
 
+export const subscriptionService = {
 	getMySubscriptions: async (userId: number) => {
 		return await db.Subscription.findAll({
 			where: { userId },
@@ -60,24 +57,28 @@ export const subscriptionService = {
 	},
 
 	cancelAtPeriodEndSubscription: async (userId: number, subscriptionId: number) => {
-		const subscription = await db.Subscription.findOne({
-			where: {
-				id: subscriptionId,
-				userId,
-			},
-		});
+		const subscription = await findSubscriptionWithSeller(userId, subscriptionId);
 
 		if (!subscription) {
 			throw new AppError("Subscription not found", 404);
 		}
 
 		if (subscription.status === "canceled" || subscription.cancelAtPeriodEnd) {
-			throw new AppError("Subscription is already canceled or scheduled for cancellation", 400);
+			throw new AppError(
+				"Subscription is already canceled or scheduled for cancellation",
+				400
+			);
 		}
 
-		await stripe.subscriptions.update(subscription.stripeSubscriptionId, {
-			cancel_at_period_end: true,
-		});
+		const sellerStripeAccountId = subscription.Price?.Product?.Seller?.stripeAccountId;
+
+		await stripe.subscriptions.update(
+			subscription.stripeSubscriptionId,
+			{ cancel_at_period_end: true },
+			sellerStripeAccountId
+				? { stripeAccount: String(sellerStripeAccountId) }
+				: undefined
+		);
 
 		subscription.cancelAtPeriodEnd = true;
 		subscription.canceledAt = new Date();
@@ -87,12 +88,7 @@ export const subscriptionService = {
 	},
 
 	cancelSubscriptionNow: async (userId: number, subscriptionId: number) => {
-		const subscription = await db.Subscription.findOne({
-			where: {
-				id: subscriptionId,
-				userId,
-			},
-		});
+		const subscription = await findSubscriptionWithSeller(userId, subscriptionId);
 
 		if (!subscription) {
 			throw new AppError("Subscription not found", 404);
@@ -102,8 +98,14 @@ export const subscriptionService = {
 			throw new AppError("Subscription is already canceled", 400);
 		}
 
+		const sellerStripeAccountId = subscription.Price?.Product?.Seller?.stripeAccountId;
+
 		const stripeSubscription = await stripe.subscriptions.cancel(
-			subscription.stripeSubscriptionId
+			subscription.stripeSubscriptionId,
+			{},
+			sellerStripeAccountId
+				? { stripeAccount: String(sellerStripeAccountId) }
+				: undefined
 		);
 
 		const now = new Date();
@@ -117,5 +119,5 @@ export const subscriptionService = {
 		await subscription.save();
 
 		return subscription;
-	}
+	},
 }

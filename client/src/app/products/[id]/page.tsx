@@ -115,9 +115,9 @@ const ProductDetailPage: React.FC = () => {
 
 									<p className="mt-1 text-3xl font-bold text-gray-900 dark:text-white">
 										{formatPrice(activePrice?.unitAmount, activePrice?.currency)}
-										{formatInterval(activePrice) && (
+										{formatInterval(activePrice?.interval) && (
 											<span className="ml-1.5 text-base font-normal text-gray-500 dark:text-gray-400">
-												{formatInterval(activePrice)}
+												{formatInterval(activePrice?.interval)}
 											</span>
 										)}
 									</p>
@@ -129,7 +129,7 @@ const ProductDetailPage: React.FC = () => {
 											</label>
 											<div className="flex flex-wrap gap-2">
 												{product.Prices.map((price) => {
-													const intervalText = formatInterval(price);
+													const intervalText = formatInterval(price.interval);
 													return (
 														<button
 															key={price.id}

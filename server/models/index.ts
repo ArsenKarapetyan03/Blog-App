@@ -16,7 +16,6 @@ import { OrderItem } from "@/models/orderitem.js";
 import { Price } from "@/models/price.js";
 import { Order } from "@/models/order.js";
 import { OrderStatus } from "@/models/orderstatus.js";
-import { SellerBalance } from "@/models/sellerbalance.js";
 import { Subscription } from "@/models/subscription.js";
 
 const env = (process.env.NODE_ENV || "development") as keyof typeof configJson;
@@ -44,7 +43,6 @@ const models = [
 	Order,
 	OrderItem,
 	OrderStatus,
-	SellerBalance,
 	Subscription,
 ];
 
@@ -69,7 +67,6 @@ const db = {
 	Order,
 	OrderItem,
 	OrderStatus,
-	SellerBalance,
 	Subscription,
 };
 

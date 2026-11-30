@@ -3,10 +3,18 @@
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { getUserProducts } from "@/actions/product";
-import { getBalance, BalanceItem } from "@/actions/balance";
+import { getBalance, BalanceItem, getSellerStatus, createSellerOnboardingLink } from "@/actions/seller";
 import { Product } from "@/types/types";
 import { formatPrice } from "@/lib/pricing";
-import { RefreshCcw } from "lucide-react";
+import { RefreshCcw, ExternalLink, AlertCircle } from "lucide-react";
+import { MyProductLink } from "@/components/Product/MyProductLink";
+
+interface SellerStatus {
+	hasSellerAccount: boolean;
+	isOnboardingComplete: boolean;
+	payoutsEnabled: boolean;
+	stripeAccountId: string | null;
+}
 
 const MyProductsPage: React.FC = () => {
 	const [products, setProducts] = useState<Product[]>([]);
@@ -15,19 +23,50 @@ const MyProductsPage: React.FC = () => {
 		pendingAmount: 0,
 		currency: "usd",
 	});
+	const [sellerStatus, setSellerStatus] = useState<SellerStatus>({
+		hasSellerAccount: false,
+		isOnboardingComplete: false,
+		payoutsEnabled: false,
+		stripeAccountId: null,
+	});
+
 	const [loading, setLoading] = useState<boolean>(true);
 	const [refreshingBalance, setRefreshingBalance] = useState<boolean>(false);
+	const [connectingStripe, setConnectingStripe] = useState<boolean>(false);
 	const [error, setError] = useState<string | null>(null);
+
+	const isSellerReady = sellerStatus.hasSellerAccount && sellerStatus.payoutsEnabled;
 
 	const handleRefreshBalance = async () => {
 		try {
 			setRefreshingBalance(true);
 			const balanceRes = await getBalance();
-			if (balanceRes.success && balanceRes.data.length > 0) {
-				setBalance(balanceRes.data[0]);
+			if (balanceRes.success) {
+				setBalance(balanceRes.data);
+			} else {
+				console.error(balanceRes.message);
 			}
 		} finally {
 			setRefreshingBalance(false);
+		}
+	};
+
+	const handleConnectStripe = async () => {
+		try {
+			setConnectingStripe(true);
+			setError(null);
+
+			const res = await createSellerOnboardingLink();
+
+			if (res.success && res.url) {
+				window.location.href = res.url;
+			} else {
+				setError(res.message || "Could not generate Stripe onboarding link.");
+			}
+		} catch (err) {
+			setError("Failed to connect to Stripe. Please try again.");
+		} finally {
+			setConnectingStripe(false);
 		}
 	};
 
@@ -37,15 +76,20 @@ const MyProductsPage: React.FC = () => {
 				setLoading(true);
 				setError(null);
 
-				const [productsData, balanceRes] = await Promise.all([
+				const [productsData, balanceRes, sellerStatusRes] = await Promise.all([
 					getUserProducts(),
 					getBalance(),
+					getSellerStatus(),
 				]);
 
 				setProducts(productsData);
 
-				if (balanceRes.success && balanceRes.data.length > 0) {
-					setBalance(balanceRes.data[0]);
+				if (balanceRes.success && balanceRes.data) {
+					setBalance(balanceRes.data);
+				}
+
+				if (sellerStatusRes.success && sellerStatusRes.data) {
+					setSellerStatus(sellerStatusRes.data);
 				}
 			} catch (err: unknown) {
 				if (err instanceof Error) {
@@ -63,6 +107,40 @@ const MyProductsPage: React.FC = () => {
 
 	return (
 		<div className="mx-auto w-full max-w-6xl px-4 py-12">
+			{!loading && !error && !isSellerReady && (
+				<div className="mb-6 flex flex-col justify-between gap-4 rounded-xl border border-amber-200 bg-amber-50 p-4 dark:border-amber-900/50 dark:bg-amber-950/30 sm:flex-row sm:items-center">
+					<div className="flex items-start gap-3">
+						<AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600 dark:text-amber-400" />
+						<div>
+							<h4 className="text-sm font-semibold text-amber-900 dark:text-amber-200">
+								{sellerStatus.hasSellerAccount
+									? "Complete your Stripe payout setup"
+									: "Connect Stripe to start selling"}
+							</h4>
+							<p className="mt-0.5 text-xs text-amber-700 dark:text-amber-300/80">
+								{sellerStatus.hasSellerAccount
+									? "You started setting up your seller account, but Stripe still needs your bank or identity details before you can list products."
+									: "Link your bank account via Stripe so earnings from your product sales are automatically paid out to you."}
+							</p>
+						</div>
+					</div>
+
+					<button
+						type="button"
+						onClick={handleConnectStripe}
+						disabled={connectingStripe}
+						className="inline-flex shrink-0 items-center gap-2 self-start rounded-lg bg-amber-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-amber-500 disabled:opacity-50 sm:self-auto"
+					>
+						{connectingStripe
+							? "Redirecting..."
+							: sellerStatus.hasSellerAccount
+								? "Resume Stripe Setup"
+								: "Connect Stripe"}
+						<ExternalLink size={16} />
+					</button>
+				</div>
+			)}
+
 			<div className="mb-8 flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
 				<div className="flex flex-wrap items-center gap-6 rounded-xl border border-gray-200 bg-white px-5 py-3 shadow-sm dark:border-gray-800 dark:bg-gray-900">
 					<div>
@@ -97,16 +175,18 @@ const MyProductsPage: React.FC = () => {
 						title="Refresh balance"
 						className="ml-auto rounded-lg border border-gray-200 p-2 text-gray-500 transition hover:bg-gray-100 hover:text-gray-700 disabled:cursor-not-allowed disabled:opacity-50 dark:border-gray-700 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-gray-200 sm:ml-2"
 					>
-						<RefreshCcw size={18}/>
+						<RefreshCcw size={18} />
 					</button>
 				</div>
 
-				<Link
-					href="/my-products/new"
-					className="self-start rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-500 sm:self-auto"
-				>
-					+ Add Product
-				</Link>
+				{!loading && isSellerReady && (
+					<Link
+						href="/my-products/new"
+						className="self-start rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-500 sm:self-auto"
+					>
+						+ Add Product
+					</Link>
+				)}
 			</div>
 
 			{loading && (
@@ -135,52 +215,43 @@ const MyProductsPage: React.FC = () => {
 			{!loading && !error && products.length === 0 && (
 				<div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-gray-300 py-16 text-center dark:border-gray-700">
 					<h3 className="text-lg font-semibold text-gray-900 dark:text-white">
-						No products found
+						{isSellerReady ? "No products found" : "Set up payouts to list your first product"}
 					</h3>
 					<p className="mt-1 max-w-sm text-sm text-gray-500 dark:text-gray-400">
-						You haven&apos;t purchased any products or subscribed to any plans yet.
+						{isSellerReady
+							? "You haven't created any products yet. Add your first product to start selling."
+							: "Before creating products, connect your Stripe account so you can receive automatic payouts."}
 					</p>
-					<Link
-						href="/my-products/new"
-						className="mt-4 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-500"
-					>
-						Create your first product
-					</Link>
+
+					{isSellerReady ? (
+						<Link
+							href="/my-products/new"
+							className="mt-4 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-500"
+						>
+							Create your first product
+						</Link>
+					) : (
+						<button
+							type="button"
+							onClick={handleConnectStripe}
+							disabled={connectingStripe}
+							className="mt-4 inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-500 disabled:opacity-50"
+						>
+							{connectingStripe
+								? "Redirecting..."
+								: sellerStatus.hasSellerAccount
+									? "Complete Stripe Setup"
+									: "Connect Stripe Account"}
+							<ExternalLink size={16} />
+						</button>
+					)}
 				</div>
 			)}
 
 			{!loading && !error && products.length > 0 && (
 				<div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
 					{products.map((product) => (
-						<Link
-							key={product.id}
-							href={`/my-products/${product.id}`}
-							className="flex flex-col justify-between rounded-xl border border-gray-200 bg-white p-6 shadow-sm transition hover:border-gray-300 hover:shadow-md dark:border-gray-800 dark:bg-gray-900 dark:hover:border-gray-700"
-						>
-							<div>
-								<h2 className="text-lg font-semibold text-gray-900 dark:text-white">
-									{product.name}
-								</h2>
-
-								{product.description && (
-									<p className="mt-2 line-clamp-2 text-sm text-gray-600 dark:text-gray-400">
-										{product.description}
-									</p>
-								)}
-							</div>
-
-							<div className="mt-6 flex flex-wrap items-center justify-between gap-2 border-t border-gray-100 pt-4 dark:border-gray-800">
-								<div className="flex flex-wrap gap-2">
-									<span className="text-base font-bold text-gray-900 dark:text-white">
-										{formatPrice(product.Prices?.[0].unitAmount, product.Prices?.[0].currency)}
-									</span>
-								</div>
-
-								<span className="text-xs font-medium text-indigo-600 dark:text-indigo-400">
-									View details
-								</span>
-							</div>
-						</Link>
+						<MyProductLink key={product.id} product={product} />
 					))}
 				</div>
 			)}

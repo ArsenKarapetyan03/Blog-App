@@ -8,7 +8,7 @@ import messageRoutes from "@/routes/message.routes.js";
 import chatRoutes from "@/routes/chat.routes.js";
 import productRoutes from "@/routes/product.routes.js";
 import orderRoutes from "@/routes/order.routes.js";
-import balanceRoutes from "@/routes/sellerBalance.routes.js";
+import sellerRoutes from "@/routes/seller.routes.js";
 import subscriptionRoutes from "@/routes/subscription.routes.js";
 
 const router = Router();
@@ -22,7 +22,7 @@ router.use("/message", messageRoutes);
 router.use("/chat", chatRoutes);
 router.use("/product", productRoutes);
 router.use("/order", orderRoutes);
-router.use("/balance", balanceRoutes);
+router.use("/seller", sellerRoutes);
 router.use("/subscription", subscriptionRoutes);
 
 export default router;

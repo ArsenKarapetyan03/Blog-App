@@ -9,6 +9,17 @@ interface CheckoutItem {
 
 const VALID_INTERVALS = ["day", "week", "month", "year"] as const;
 
+export const getOnboardingLink = async (req: Request, res: Response) => {
+	const userId = res.locals.user!.id;
+	const url = await stripeService.createSellerOnboardingLink(userId);
+
+	return res.status(200).json({
+		success: true,
+		message: "Onboarding link created",
+		data: { url },
+	});
+};
+
 export const createProduct = async (req: Request, res: Response) => {
 	if (!req.body) {
 		throw new AppError("Invalid request body", 400);
@@ -21,7 +32,6 @@ export const createProduct = async (req: Request, res: Response) => {
 		unitAmount,
 		currency = "usd",
 		allowRecurring = false,
-		shippingInterval,
 		recurringAmounts,
 	} = req.body;
 
@@ -88,7 +98,7 @@ export const archiveProduct = async (req: Request, res: Response) => {
 		throw new AppError("Invalid product ID", 400);
 	}
 
-	const product = await stripeService.archiveProduct({
+	await stripeService.archiveProduct({
 		productId,
 		userId,
 	});
@@ -114,7 +124,6 @@ export const updateProduct = async (req: Request, res: Response) => {
 		unitAmount,
 		currency,
 		allowRecurring,
-		shippingInterval,
 		recurringAmounts,
 	} = req.body;
 

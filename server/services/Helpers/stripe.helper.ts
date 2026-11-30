@@ -1,7 +1,6 @@
 import db, { sequelize } from "@/models/index.js";
 import Stripe from "stripe";
 import { stripe } from "@/lib/stripe.js";
-import { PLATFORM_FEE_RATE } from "@/config/config.js";
 import type { Transaction } from "sequelize";
 import type { SubscriptionStatus } from "@/models/subscription.js";
 import { AppError } from "@/utils/ErrorHandlers/app.error.js";
@@ -17,7 +16,7 @@ const extractPeriodDates = (stripeSub: Stripe.Subscription) => {
 		currentPeriodStart: new Date(startUnix * 1000),
 		currentPeriodEnd: new Date(endUnix * 1000),
 	};
-}
+};
 
 const extractSubscriptionIdFromInvoice = (invoice: Stripe.Invoice): string | null => {
 	const sub = invoice.parent?.subscription_details?.subscription;
@@ -25,74 +24,52 @@ const extractSubscriptionIdFromInvoice = (invoice: Stripe.Invoice): string | nul
 		return null;
 	}
 	return typeof sub === "string" ? sub : sub.id;
-}
+};
 
-export const calculateSellerEarningsByUser = async (orderId: number, transaction: Transaction): Promise<Map<number, number>> => {
-	const items = await db.OrderItem.findAll({
-		where: {orderId},
-		include: [
-			{
-				model: db.Price,
-				as: "Price",
-				include: [
-					{
-						model: db.Product,
-						as: "Product",
-						attributes: ["id", "userId"],
-					},
-				],
+export const ensureStripeConnectedAccount = async (
+	userId: number | string,
+	transaction?: Transaction
+): Promise<string> => {
+	const user = await db.User.findByPk(userId);
+	if (!user) {
+		throw new AppError(`User not found: ${userId}`, 404);
+	}
+
+	if (user.stripeAccountId) {
+		return user.stripeAccountId;
+	}
+
+	const account = await stripe.v2.core.accounts.create({
+		contact_email: user.email,
+		display_name: user.name,
+		dashboard: "express",
+		identity: {
+			country: "US",
+		},
+		defaults: {
+			responsibilities: {
+				fees_collector: "stripe",
+				losses_collector: "stripe",
 			},
-		],
-		transaction,
+		},
+		configuration: {
+			merchant: {
+				capabilities: {
+					card_payments: { requested: true },
+				},
+			},
+		},
+		metadata: { userId: String(userId) },
 	});
 
-	const earningsBySeller = new Map<number, number>();
-
-	for (const item of items) {
-		const sellerId = item.Price?.Product?.userId;
-		if (!sellerId) {
-			continue;
-		}
-
-		const itemGrossAmount = item.unitAmount * item.quantity;
-		const platformFee = Math.round(itemGrossAmount * PLATFORM_FEE_RATE);
-		const sellerShare = itemGrossAmount - platformFee;
-
-		if (sellerShare > 0) {
-			earningsBySeller.set(
-				sellerId,
-				(earningsBySeller.get(sellerId) ?? 0) + sellerShare
-			);
-		}
-	}
-
-	return earningsBySeller;
+	await user.update({ stripeAccountId: account.id }, { ...(transaction && { transaction }) });
+	return account.id;
 };
 
-export const creditSellersForOrder = async (orderId: number, currency: string, transaction: Transaction) => {
-	const earningsBySeller = await calculateSellerEarningsByUser(orderId, transaction);
-
-	for (const [sellerId, amountToCredit] of earningsBySeller.entries()) {
-		const [sellerBalance] = await db.SellerBalance.findOrCreate({
-			where: { userId: sellerId },
-			defaults: {
-				userId: sellerId,
-				availableAmount: 0,
-				pendingAmount: 0,
-				currency,
-			},
-			lock: transaction.LOCK.UPDATE,
-			transaction,
-		});
-
-		await sellerBalance.increment("pendingAmount", {
-			by: amountToCredit,
-			transaction,
-		});
-	}
-};
-
-export const fulfillOrderAndCreditSeller = async (session: Stripe.Checkout.Session) => {
+export const fulfillOrderAndCreditSeller = async (
+	session: Stripe.Checkout.Session,
+	connectedAccountId?: string
+) => {
 	const orderId = Number(session.metadata?.orderId);
 	if (!orderId) {
 		return;
@@ -108,10 +85,15 @@ export const fulfillOrderAndCreditSeller = async (session: Stripe.Checkout.Sessi
 			? session.invoice
 			: session.invoice?.id ?? null;
 
+	const stripeOptions = connectedAccountId ? { stripeAccount: connectedAccountId } : undefined;
+
 	if (!paymentIntentId && invoiceId) {
-		const fullInvoice = await stripe.invoices.retrieve(invoiceId, {
-			expand: ["payments.data.payment.payment_intent"],
-		});
+		const fullInvoice = await stripe.invoices.retrieve(
+			invoiceId,
+			{ expand: ["payments.data.payment.payment_intent"] },
+			stripeOptions
+		);
+
 		const firstPayment = fullInvoice.payments?.data[0]?.payment;
 		const rawPi = firstPayment?.payment_intent;
 		paymentIntentId = typeof rawPi === "string" ? rawPi : rawPi?.id ?? null;
@@ -137,12 +119,13 @@ export const fulfillOrderAndCreditSeller = async (session: Stripe.Checkout.Sessi
 			},
 			{ transaction }
 		);
-
-		await creditSellersForOrder(order.id, order.currency, transaction);
 	});
 };
 
-export const updatePendingOrderStatus = async (session: Stripe.Checkout.Session, newStatusId: number) => {
+export const updatePendingOrderStatus = async (
+	session: Stripe.Checkout.Session,
+	newStatusId: number
+) => {
 	const orderId = Number(session.metadata?.orderId);
 	if (!orderId) {
 		return;
@@ -154,7 +137,10 @@ export const updatePendingOrderStatus = async (session: Stripe.Checkout.Session,
 	);
 };
 
-export const initializeSubscriptionFromCheckout = async (session: Stripe.Checkout.Session) => {
+export const initializeSubscriptionFromCheckout = async (
+	session: Stripe.Checkout.Session,
+	connectedAccountId?: string
+) => {
 	if (!session.subscription) {
 		return;
 	}
@@ -164,7 +150,9 @@ export const initializeSubscriptionFromCheckout = async (session: Stripe.Checkou
 			? session.subscription
 			: session.subscription.id;
 
-	const stripeSub = await stripe.subscriptions.retrieve(stripeSubId);
+	const stripeOptions = connectedAccountId ? { stripeAccount: connectedAccountId } : undefined;
+	const stripeSub = await stripe.subscriptions.retrieve(stripeSubId, {}, stripeOptions);
+
 	const stripePriceId = stripeSub.items.data[0]?.price.id;
 	const orderId = Number(session.metadata?.orderId);
 
@@ -206,16 +194,22 @@ export const initializeSubscriptionFromCheckout = async (session: Stripe.Checkou
 	}
 };
 
-export const handleSubscriptionInvoicePaid = async (invoice: Stripe.Invoice) => {
+export const handleSubscriptionInvoicePaid = async (
+	invoice: Stripe.Invoice,
+	connectedAccountId?: string
+) => {
 	const stripeSubId = extractSubscriptionIdFromInvoice(invoice);
 
 	if (!stripeSubId || invoice.billing_reason === "subscription_create") {
 		return;
 	}
 
-	const fullInvoice = await stripe.invoices.retrieve(invoice.id, {
-		expand: ["payments.data.payment.payment_intent"],
-	});
+	const stripeOptions = connectedAccountId ? { stripeAccount: connectedAccountId } : undefined;
+	const fullInvoice = await stripe.invoices.retrieve(
+		invoice.id,
+		{ expand: ["payments.data.payment.payment_intent"] },
+		stripeOptions
+	);
 
 	const firstPayment = fullInvoice.payments?.data[0]?.payment;
 	const rawPi = firstPayment?.payment_intent;
@@ -245,7 +239,7 @@ export const handleSubscriptionInvoicePaid = async (invoice: Stripe.Invoice) => 
 			throw new AppError(`Subscription not found for renewal invoice ${invoice.id}`, 404);
 		}
 
-		const renewalOrder = await db.Order.create(
+		await db.Order.create(
 			{
 				userId: subscription.userId,
 				subscriptionId: subscription.id,
@@ -254,16 +248,6 @@ export const handleSubscriptionInvoicePaid = async (invoice: Stripe.Invoice) => 
 				stripePaymentIntentId: paymentIntentId,
 				totalAmount: invoice.amount_paid,
 				currency: invoice.currency,
-			},
-			{ transaction }
-		);
-
-		await db.OrderItem.create(
-			{
-				orderId: renewalOrder.id,
-				priceId: subscription.priceId,
-				quantity: 1,
-				unitAmount: invoice.amount_paid,
 			},
 			{ transaction }
 		);
@@ -277,8 +261,6 @@ export const handleSubscriptionInvoicePaid = async (invoice: Stripe.Invoice) => 
 			},
 			{ transaction }
 		);
-		console.log("recurring renewed")
-		await creditSellersForOrder(renewalOrder.id, invoice.currency, transaction);
 	});
 };
 
@@ -326,43 +308,8 @@ export const handleChargeRefunded = async (charge: Stripe.Charge) => {
 
 	if (!paymentIntentId) return;
 
-	await sequelize.transaction(async (transaction) => {
-		const order = await db.Order.findOne({
-			where: { stripePaymentIntentId: paymentIntentId, statusId: statusMap.paid },
-			lock: transaction.LOCK.UPDATE,
-			transaction,
-		});
-
-		if (!order) return;
-
-		await order.update({ statusId: statusMap.refunded }, { transaction });
-
-		const deductionsBySeller = await calculateSellerEarningsByUser(order.id, transaction);
-
-		for (const [sellerId, amountToDeduct] of deductionsBySeller.entries()) {
-			const sellerBalance = await db.SellerBalance.findOne({
-				where: { userId: sellerId },
-				lock: transaction.LOCK.UPDATE,
-				transaction,
-			});
-
-			if (!sellerBalance) continue;
-
-			if (sellerBalance.pendingAmount >= amountToDeduct) {
-				await sellerBalance.decrement("pendingAmount", {
-					by: amountToDeduct,
-					transaction,
-				});
-			} else {
-				const remaining = amountToDeduct - sellerBalance.pendingAmount;
-				await sellerBalance.update(
-					{
-						pendingAmount: 0,
-						availableAmount: Math.max(0, sellerBalance.availableAmount - remaining),
-					},
-					{ transaction }
-				);
-			}
-		}
-	});
+	await db.Order.update(
+		{ statusId: statusMap.refunded },
+		{ where: { stripePaymentIntentId: paymentIntentId, statusId: statusMap.paid } }
+	);
 };
