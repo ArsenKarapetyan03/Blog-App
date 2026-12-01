@@ -1,6 +1,6 @@
 import type { Request, Response } from "express";
 import { AppError } from "@/utils/ErrorHandlers/app.error.js";
-import { stripeService, type RecurringAmounts, type UpdateProductParams } from "@/services/stripe.service.js";
+import { stripeService, type RecurringAmounts, type UpdateProductParams } from "@/services/stripe/stripe.service.js";
 
 interface CheckoutItem {
 	priceId: string | number;

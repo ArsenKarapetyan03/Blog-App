@@ -6,6 +6,7 @@ import type { Order } from "@/models/order.js";
 import { AppError } from "@/utils/ErrorHandlers/app.error.js";
 import type { PriceInterval, PriceType, Price } from "@/models/price.js";
 import type { Product } from "@/models/product.js";
+import { PLATFORM_FEE_PERCENT } from "@/config/config.js"
 import { User } from "@/models/user.js";
 import {
 	ensureStripeConnectedAccount,
@@ -16,14 +17,12 @@ import {
 	initializeSubscriptionFromCheckout,
 	syncSubscriptionFromStripe,
 	updatePendingOrderStatus
-} from "@/services/Helpers/stripe.helper.js";
+} from "@/services/stripe/stripe.helper.js";
 
 export type RecurringIntervalKey = "day" | "week" | "month" | "year";
 export type RecurringAmounts = Partial<Record<RecurringIntervalKey, number>>;
 
 const RECURRING_INTERVALS: RecurringIntervalKey[] = ["day", "week", "month", "year"];
-
-const PLATFORM_FEE_PERCENT = 10;
 
 interface SellerStatus {
 	hasSellerAccount: boolean;
@@ -156,6 +155,17 @@ export const stripeService = {
 			payoutsEnabled,
 			stripeAccountId: user.stripeAccountId,
 		};
+	},
+
+	createLoginLink: async (userId: number) => {
+		const stripeAccountId = await ensureStripeConnectedAccount(userId);
+
+		const loginLink = await stripe.accounts.createLoginLink(stripeAccountId);
+		if (!loginLink) {
+			throw new AppError("Unable to generate Stripe dashboard link.", 403);
+		}
+
+		return loginLink.url;
 	},
 
 	createProduct: async (productParams: CreateProductParams): Promise<{ product: Product; prices: Price[] }> => {
@@ -677,10 +687,7 @@ export const stripeService = {
 
 		const hasMultipleSellers = prices.some((p) => p.Product?.userId !== sellerId);
 		if (hasMultipleSellers) {
-			throw new AppError(
-				"Please check out items from one seller at a time",
-				400
-			);
+			throw new AppError("Please check out items from one seller at a time", 400);
 		}
 
 		const hasRecurring = prices.some((p) => p.type === "recurring");
@@ -692,10 +699,7 @@ export const stripeService = {
 
 		if (hasRecurring) {
 			if (prices.length > 1 || mergedQuantities.get(String(firstPrice.id)) !== 1) {
-				throw new AppError(
-					"Only one subscription plan (quantity 1) can be purchased at a time",
-					400
-				);
+				throw new AppError("Only one subscription plan (quantity 1) can be purchased at a time",	400);
 			}
 
 			const existingSub = await db.Subscription.findOne({
@@ -715,10 +719,7 @@ export const stripeService = {
 			});
 
 			if (existingSub) {
-				throw new AppError(
-					"You have an active subscription for this product, please wait until the current period ends",
-					400
-				);
+				throw new AppError("You have an active subscription for this product, please wait until the current period ends",400);
 			}
 		}
 
@@ -745,10 +746,7 @@ export const stripeService = {
 
 			totalAmount += price.unitAmount * quantity;
 
-			return {
-				price,
-				quantity,
-			};
+			return { price, quantity };
 		});
 
 		const applicationFeeAmount = Math.round((totalAmount * PLATFORM_FEE_PERCENT) / 100);

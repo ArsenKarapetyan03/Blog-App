@@ -10,6 +10,7 @@ import productRoutes from "@/routes/product.routes.js";
 import orderRoutes from "@/routes/order.routes.js";
 import sellerRoutes from "@/routes/seller.routes.js";
 import subscriptionRoutes from "@/routes/subscription.routes.js";
+import aiChatRoutes from "@/routes/aichat.routes.js";
 
 const router = Router();
 
@@ -24,5 +25,6 @@ router.use("/product", productRoutes);
 router.use("/order", orderRoutes);
 router.use("/seller", sellerRoutes);
 router.use("/subscription", subscriptionRoutes);
+router.use("/ai-chat", aiChatRoutes);
 
 export default router;

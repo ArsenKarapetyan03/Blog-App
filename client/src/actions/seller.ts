@@ -118,3 +118,31 @@ export const createSellerOnboardingLink = async () => {
 		url: result.data?.url || null,
 	};
 };
+
+export const getSellerDashboardLink = async () => {
+	const token = Cookies.get("token");
+
+	const response = await fetch(`${BASE_URL}/seller/dashboard-link`, {
+		method: "GET",
+		headers: {
+			...(token && { Authorization: `Bearer ${token}` }),
+			"Content-Type": "application/json",
+		},
+	});
+
+	const result = await response.json();
+
+	if (!response.ok || !result.success) {
+		return {
+			success: false,
+			message: result.message || "Failed to start Stripe onboarding.",
+			url: null,
+		};
+	}
+
+	return {
+		success: true,
+		message: result.message,
+		url: result.data || null,
+	};
+};

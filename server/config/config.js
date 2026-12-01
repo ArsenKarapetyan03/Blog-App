@@ -1,6 +1,6 @@
 import "dotenv/config";
 
-export const PLATFORM_FEE_RATE = 0.10;
+export const PLATFORM_FEE_PERCENT = 10;
 
 export default {
   "development": {

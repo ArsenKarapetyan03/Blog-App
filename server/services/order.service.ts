@@ -1,6 +1,6 @@
 import db from "@/models/index.js";
 import { AppError } from "@/utils/ErrorHandlers/app.error.js";
-import { stripeService } from "@/services/stripe.service.js";
+import { stripeService } from "@/services/stripe/stripe.service.js";
 import { Op } from "sequelize";
 
 interface GetOrders {
