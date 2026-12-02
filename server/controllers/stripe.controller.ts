@@ -3,7 +3,7 @@ import { AppError } from "@/utils/ErrorHandlers/app.error.js";
 import { stripeService, type RecurringAmounts, type UpdateProductParams } from "@/services/stripe/stripe.service.js";
 
 interface CheckoutItem {
-	priceId: string | number;
+	priceId: number;
 	quantity?: number;
 }
 
@@ -217,7 +217,7 @@ export const createCheckoutSession = async (req: Request, res: Response) => {
 		}
 
 		return {
-			priceId: String(item.priceId).trim(),
+			priceId: item.priceId,
 			quantity: parsedQuantity,
 		};
 	});

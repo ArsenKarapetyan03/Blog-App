@@ -32,7 +32,7 @@ interface SellerStatus {
 }
 
 interface CheckoutItemInput {
-	priceId: string;
+	priceId: number;
 	quantity: number;
 }
 

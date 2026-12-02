@@ -1,20 +1,21 @@
 import { type ChatCompletionTool } from "openai/resources/chat/completions";
 import { aiHelpers } from "./aichat.helper.js";
 import { productService } from "@/services/product.service.js";
-import type { SearchProductsArgs, ToolContext, ToolHandler } from "./aichat.types.js";
+import type { CartItem, SearchProductsArgs, ToolContext, ToolHandler } from "./aichat.types.js";
+import { stripeService } from "@/services/stripe/stripe.service.js";
 
 export const toolDefinitions: ChatCompletionTool[] = [
 	{
 		type: "function",
 		function: {
 			name: "searchProducts",
-			description: "Search active marketplace products by keyword",
+			description: "Search for products by checking both the product name and description. ",
 			parameters: {
 				type: "object",
 				properties: {
 					query: {
 						type: "string",
-						description: "Product name or keyword (pass empty string to list recent products)",
+						description: "Keywords, product name, or features to look for in the name and description.",
 					},
 					limit: {
 						type: "number",
@@ -25,10 +26,47 @@ export const toolDefinitions: ChatCompletionTool[] = [
 			},
 		},
 	},
+	{
+		type: "function",
+		function: {
+			name: "addToCart",
+			description: "Add a product to the user's local cart using its productId.",
+			parameters: {
+				type: "object",
+				properties: {
+					productId: { type: "number" },
+					quantity: { type: "number" },
+				},
+				required: ["productId", "quantity"],
+			},
+		},
+	},
+	{
+		type: "function",
+		function: {
+			name: "getCart",
+			description: "Get the items currently in the user's cart along with product names, prices, and total cost.",
+			parameters: {
+				type: "object",
+				properties: {},
+			},
+		},
+	},
+	{
+		type: "function",
+		function: {
+			name: "createCheckout",
+			description: "Create a checkout session for the user's current cart. Only call this after the user confirms their cart items and total price. Before sending message 'Empty cart' check cart again ",
+			parameters: {
+				type: "object",
+				properties: {},
+			},
+		},
+	},
 ];
 
 const toolHandlers: Record<string, ToolHandler<any>> = {
-	searchProducts: async (args: SearchProductsArgs) => {
+	searchProducts: async (args: SearchProductsArgs, context: ToolContext) => {
 		const searchString = String(args.query ?? "").trim();
 		const limit = Math.min(Math.max(Number(args.limit) || 5, 1), 10);
 
@@ -40,19 +78,134 @@ const toolHandlers: Record<string, ToolHandler<any>> = {
 
 		return JSON.stringify({
 			totalFound: result.count,
-			products: aiHelpers.formatProductsForAI(result.products),
+			products: aiHelpers.formatProductsForAI(result.products, context.userId),
 		});
 	},
+
+	addToCart: async (args: CartItem, context: ToolContext) => {
+		const productId = Number(args.productId);
+		const quantity = Math.max(1, Math.floor(Number(args.quantity) || 1));
+
+		if (!Number.isFinite(productId)) {
+			return JSON.stringify({error: "Invalid productId."});
+		}
+
+		const product = await productService.getProductById(productId);
+		if (!product) {
+			return JSON.stringify({error: `No product found with productId ${productId}.`});
+		}
+
+		if (product.Seller?.id === context.userId) {
+			return JSON.stringify({error: "You cannot add your own product to your cart."});
+		}
+
+		context.cartActions?.push({
+			type: "ADD_ITEM",
+			productId,
+			quantity,
+			product: aiHelpers.formatProductsForAI([product], context.userId).at(0),
+		});
+
+		const existingItem = context.cartItems?.find((i) => i.productId === productId);
+		if (existingItem) {
+			existingItem.quantity += quantity;
+		} else {
+			context.cartItems?.push({ productId, quantity });
+		}
+
+		return JSON.stringify({
+			success: true,
+			added: {
+				productId,
+				name: product.name,
+				quantity,
+			},
+		});
+	},
+
+	getCart: async (_args: Record<string, never>, context: ToolContext) => {
+		const items = context.cartItems ?? [];
+		if (items.length === 0) {
+			return JSON.stringify({ items: [], total: 0, message: "Cart is empty." });
+		}
+
+		const hydratedItems = await Promise.all(
+			items.map(async (item) => {
+				const product = await productService.getProductById(Number(item.productId));
+				if (!product) {
+					return null;
+				}
+
+				const activePrice = product.Prices?.find((p) => p.active) ?? product.Prices?.at(0);
+				if (!activePrice) {
+					return null;
+				}
+
+				const unitPrice = activePrice.unitAmount / 100;
+
+				return {
+					productId: product.id,
+					priceId: activePrice.id,
+					name: product.name,
+					quantity: item.quantity,
+					unitPrice,
+					currency: activePrice.currency.toUpperCase(),
+					subtotal: unitPrice * item.quantity,
+				};
+			})
+		);
+
+		const validItems = hydratedItems.filter((item): item is NonNullable<typeof item> => item !== null);
+		const total = validItems.reduce((sum, item) => sum + item.subtotal, 0);
+
+		return JSON.stringify({ items: validItems, total });
+	},
+
+	createCheckout: async (_args: Record<string, never>, context: ToolContext) => {
+		const items = context.cartItems ?? [];
+		if (items.length === 0) {
+			return JSON.stringify({ error: "Cannot checkout because your cart is empty." });
+		}
+
+		const checkoutItems = await Promise.all(
+			items.map(async (item) => {
+				const product = await productService.getProductById(Number(item.productId));
+				if (!product) {
+					throw new Error(`Product ${item.productId} was not found.`);
+				}
+
+				const activePrice = product.Prices?.find((p) => p.active) ?? product.Prices?.at(0);
+				if (!activePrice) {
+					throw new Error(`No active price found for ${product.name}.`);
+				}
+
+				return {
+					priceId: activePrice.id,
+					quantity: item.quantity,
+				};
+			})
+		);
+
+		const checkoutUrl = await stripeService.createCheckoutSession({
+			userId: context.userId,
+			items: checkoutItems,
+		});
+
+		context.checkoutUrl = checkoutUrl;
+		context.cartActions?.push({ type: "CLEAR_CART" });
+
+		return JSON.stringify({
+			success: true,
+			checkoutUrl,
+		});
+	},
+
 };
 
-export async function executeToolCall(
-	name: string,
-	rawArgs: string | undefined,
-	context: ToolContext
-): Promise<string> {
+export async function executeToolCall(name: string, rawArgs: string | undefined, context: ToolContext): Promise<string> {
 	const handler = toolHandlers[name];
 	if (!handler) {
-		return JSON.stringify({ error: `Tool '${name}' is not supported.` });
+		return JSON.stringify({error: `Tool '${name}' is not supported.`});
 	}
 
 	try {
@@ -60,6 +213,6 @@ export async function executeToolCall(
 		return await handler(parsedArgs, context);
 	} catch (error) {
 		const message = error instanceof Error ? error.message : "Tool execution failed";
-		return JSON.stringify({ error: message });
+		return JSON.stringify({error: message});
 	}
 }

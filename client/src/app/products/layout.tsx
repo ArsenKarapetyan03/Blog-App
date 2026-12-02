@@ -4,6 +4,7 @@ import Link from "next/link";
 import { BackButton } from "@/components/ui/BackButton";
 import { CartProvider } from "@/context/CartContext";
 import { CartButton } from "@/components/ui/CartButton";
+import { AIAssistant } from "@/components/AiAssistant";
 
 export default async function ProductsLayout({ children }: { children: React.ReactNode }) {
 	const cookieStore = await cookies();
@@ -43,6 +44,12 @@ export default async function ProductsLayout({ children }: { children: React.Rea
 
 				{children}
 			</div>
+
+			<AIAssistant
+				title="Shopping Assistant"
+				initialMessage="Hi! Need help finding a product or checking your cart?"
+			/>
+
 		</CartProvider>
 	);
 }

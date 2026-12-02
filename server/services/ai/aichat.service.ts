@@ -1,18 +1,26 @@
 import OpenAI from "openai";
 import { aiHelpers } from "@/services/ai/aichat.helper.js";
 import { executeToolCall, toolDefinitions } from "@/services/ai/aichat.tools.js";
+import { AppError } from "@/utils/ErrorHandlers/app.error.js";
+import type { CartItem, ToolContext } from "@/services/ai/aichat.types.js";
 
 const ai = new OpenAI({
 	apiKey: process.env.GROQ_API_KEY,
-	baseURL: process.env.AI_API_URL || "https://groq.com",
+	baseURL: process.env.AI_API_URL || "https://api.groq.com/openai/v1",
 });
 
 const MODEL = "openai/gpt-oss-120b";
 
 export const aiChatService = {
-	sendMessage: async (userId: string, content: string): Promise<string> => {
+	sendMessage: async (userId: number, content: string, cartItems: CartItem[]) => {
 		const history = aiHelpers.getOrCreateSession(userId);
 		history.push({ role: "user", content });
+
+		const context: ToolContext = {
+			userId,
+			cartItems,
+			cartActions: [],
+		};
 
 		let response = await ai.chat.completions.create({
 			model: MODEL,
@@ -23,19 +31,21 @@ export const aiChatService = {
 
 		let assistantMessage = response.choices[0]?.message;
 		if (!assistantMessage) {
-			throw new Error("No response received from AI provider");
+			throw new AppError("No response received from AI provider", 404);
 		}
 
 		history.push(assistantMessage);
 
 		while (assistantMessage.tool_calls && assistantMessage.tool_calls.length > 0) {
 			for (const toolCall of assistantMessage.tool_calls) {
-				if (toolCall.type !== "function") continue;
+				if (toolCall.type !== "function") {
+					continue;
+				}
 
 				const toolResult = await executeToolCall(
 					toolCall.function.name,
 					toolCall.function.arguments,
-					{ userId }
+					context
 				);
 
 				history.push({
@@ -53,16 +63,20 @@ export const aiChatService = {
 
 			assistantMessage = response.choices[0]?.message;
 			if (!assistantMessage) {
-				throw new Error("No follow-up response received from AI provider");
+				throw new AppError("No follow-up response received from AI provider", 404);
 			}
 
 			history.push(assistantMessage);
 		}
-
-		return assistantMessage.content ?? "";
+		// console.log(assistantMessage);
+		return {
+			reply: assistantMessage.content ?? "",
+			cartActions: context.cartActions ?? [],
+			checkoutUrl: context.checkoutUrl,
+		};
 	},
 
-	resetChat: (userId: string): void => {
+	resetChat: (userId: number): void => {
 		aiHelpers.clearSession(userId);
 	},
 };
