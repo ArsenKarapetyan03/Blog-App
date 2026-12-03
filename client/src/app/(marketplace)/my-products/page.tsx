@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { getUserProducts } from "@/actions/product";
-import { getBalance, BalanceItem, getSellerStatus, createSellerOnboardingLink, getSellerDashboardLink } from "@/actions/seller";
+import { getBalance, BalanceItem, getSellerStatus, createSellerOnboardingLink } from "@/actions/seller";
 import { Product } from "@/types/types";
 import { formatPrice } from "@/lib/pricing";
 import { RefreshCcw, ExternalLink, AlertCircle } from "lucide-react";
@@ -33,7 +33,6 @@ const MyProductsPage: React.FC = () => {
 	const [loading, setLoading] = useState<boolean>(true);
 	const [refreshingBalance, setRefreshingBalance] = useState<boolean>(false);
 	const [connectingStripe, setConnectingStripe] = useState<boolean>(false);
-	const [isOpeningStripe, setIsOpeningStripe] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 
 	const isSellerReady = sellerStatus.hasSellerAccount && sellerStatus.payoutsEnabled;
@@ -70,24 +69,6 @@ const MyProductsPage: React.FC = () => {
 			setConnectingStripe(false);
 		}
 	};
-
-	// const handleOpenDashboard = async () => {
-	// 	try {
-	// 		setIsOpeningStripe(true);
-	//
-	// 		const result = await getSellerDashboardLink();
-	//
-	// 		if (result.success && result.url) {
-	// 			window.location.href = result.url;
-	// 		} else {
-	// 			alert(result.message || "Could not open Stripe Dashboard.");
-	// 		}
-	// 	} catch (error) {
-	// 		console.error("Something went wrong. Please try again.", error);
-	// 	} finally {
-	// 		setIsOpeningStripe(false);
-	// 	}
-	// };
 
 	useEffect(() => {
 		const loadPageData = async () => {
@@ -196,25 +177,11 @@ const MyProductsPage: React.FC = () => {
 					>
 						<RefreshCcw size={18} />
 					</button>
-
-					{/*{isSellerReady &&*/}
-          {/*    <button*/}
-          {/*        type="button"*/}
-          {/*        onClick={handleOpenDashboard}*/}
-          {/*        disabled={isOpeningStripe}*/}
-          {/*        className="flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-50"*/}
-          {/*    >*/}
-					{/*			{isOpeningStripe ? "Opening..." : "Stripe Dashboard"}*/}
-          {/*        <ExternalLink size={16} />*/}
-          {/*    </button>*/}
-					{/*}*/}
 				</div>
-
-
 
 				{!loading && isSellerReady && (
 					<Link
-						href="/my-products/new"
+						href="/client/src/app/(marketplace)/my-products/new"
 						className="self-start rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-500 sm:self-auto"
 					>
 						+ Add Product
@@ -258,7 +225,7 @@ const MyProductsPage: React.FC = () => {
 
 					{isSellerReady ? (
 						<Link
-							href="/my-products/new"
+							href="/client/src/app/(marketplace)/my-products/new"
 							className="mt-4 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-500"
 						>
 							Create your first product

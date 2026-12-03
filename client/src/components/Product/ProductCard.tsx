@@ -44,8 +44,8 @@ export const ProductCard: React.FC<ProductCardProps> = (
 			<Link
 				href={
 					isOwnProduct
-						? `/my-products/${product.id}`
-						: `/products/${product.id}`
+						? `/client/src/app/(marketplace)/my-products/${product.id}`
+						: `/client/src/app/(marketplace)/products/${product.id}`
 				}
 				className="group flex flex-col focus:outline-none"
 			>
@@ -83,7 +83,7 @@ export const ProductCard: React.FC<ProductCardProps> = (
 
 						{!isOwnProduct && hasSubscriptionPlans && !isSubscriptionOnly && (
 							<Link
-								href={`/products/${product.id}`}
+								href={`/client/src/app/(marketplace)/products/${product.id}`}
 								className="text-xs font-medium text-indigo-600 hover:text-indigo-700 dark:text-indigo-400 dark:hover:text-indigo-300"
 							>
 								Subscription plans →

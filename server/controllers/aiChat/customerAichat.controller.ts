@@ -1,11 +1,11 @@
 import type { Request, Response } from "express";
-import { aiChatService } from "@/services/ai/aichat.service.js";
 import { AppError } from "@/utils/ErrorHandlers/app.error.js";
-import type { CartItem } from "@/services/ai/aichat.types.js";
+import type { CartItem } from "@/services/aiChat/customer/customer.types.js";
+import { customerService } from "@/services/aiChat/customer/customer.service.js";
 
 export const getMessages = async (req: Request, res: Response) => {
 	const userId = res.locals.user!.id;
-	const result = await aiChatService.getMessages(userId);
+	const result = await customerService.getMessages(userId);
 
 	return res.status(200).json({ success: true, data: result });
 };
@@ -36,7 +36,7 @@ export const sendChatMessage = async (req: Request, res: Response) => {
 		return valid;
 	}, []);
 
-	const result = await aiChatService.sendMessage(userId, message, cartItems);
+	const result = await customerService.sendMessage(userId, message, cartItems);
 
 	return res.status(200).json({	success: true, data: result });
 };

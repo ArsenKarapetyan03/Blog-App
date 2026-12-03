@@ -46,30 +46,40 @@ interface CancelCheckoutParams {
 	orderId: number;
 }
 
-interface CreateProductParams {
-	userId: number;
+interface CreateStripeProductParams {
+	stripeAccountId: string;
+	userId: number | string;
 	name: string;
-	description?: string | undefined;
+	description?: string;
 	unitAmount: number;
 	currency: string;
 	allowRecurring?: boolean;
 	recurringAmounts?: RecurringAmounts | undefined;
 }
 
-interface ArchiveProductParams {
-	productId: number;
-	userId: number;
+interface ToggleStripeProductParams {
+	stripeAccountId: string;
+	stripeProductId: string;
+	stripePriceIds: string[];
 }
 
-export interface UpdateProductParams {
-	productId: number;
-	userId: number;
-	name?: string;
-	description?: string | null;
-	unitAmount?: number;
-	currency?: string;
-	allowRecurring?: boolean;
-	recurringAmounts?: RecurringAmounts;
+export interface SyncStripeProductUpdatesParams {
+	stripeAccountId: string;
+	stripeProductId: string;
+	productUpdates?: {
+		name?: string;
+		description?: string;
+	};
+	newOneTimePrice?: {
+		unitAmount: number;
+		currency: string;
+	};
+	newRecurringPrices: Array<{
+		interval: RecurringIntervalKey;
+		unitAmount: number;
+		currency: string;
+	}>;
+	stripePriceIdsToArchive: string[];
 }
 
 const statusMap = await db.OrderStatus.getStatusMap();
@@ -78,7 +88,7 @@ export const stripeService = {
 	getSellerStripeBalance: async (userId: number) => {
 		const user = await db.User.findByPk(userId);
 		if (!user?.stripeAccountId) {
-			return { available: 0, pending: 0, currency: "usd" };
+			return { availableAmount: 0, pendingAmount: 0, currency: "usd" };
 		}
 
 		const balance = await stripe.balance.retrieve(
@@ -157,19 +167,9 @@ export const stripeService = {
 		};
 	},
 
-	createLoginLink: async (userId: number) => {
-		const stripeAccountId = await ensureStripeConnectedAccount(userId);
-
-		const loginLink = await stripe.accounts.createLoginLink(stripeAccountId);
-		if (!loginLink) {
-			throw new AppError("Unable to generate Stripe dashboard link.", 403);
-		}
-
-		return loginLink.url;
-	},
-
-	createProduct: async (productParams: CreateProductParams): Promise<{ product: Product; prices: Price[] }> => {
+	createProductWithPrices: async (params: CreateStripeProductParams) => {
 		const {
+			stripeAccountId,
 			userId,
 			name,
 			description,
@@ -177,19 +177,9 @@ export const stripeService = {
 			currency,
 			allowRecurring = false,
 			recurringAmounts,
-		} = productParams;
+		} = params;
 
-		const user = await db.User.findByPk(userId, {
-			attributes: ["id", "stripeAccountId"],
-		});
-
-		if (!user?.stripeAccountId) {
-			throw new AppError("Please connect your Stripe account before creating products.", 400);
-		}
-
-		const stripeAccountOptions = { stripeAccount: user.stripeAccountId };
-
-		const transaction = await sequelize.transaction();
+		const stripeAccountOptions = { stripeAccount: stripeAccountId };
 		let stripeProduct: Stripe.Product | null = null;
 
 		try {
@@ -197,14 +187,12 @@ export const stripeService = {
 				{
 					name,
 					...(description ? { description } : {}),
-					metadata: {
-						userId: String(userId),
-					},
+					metadata: { userId: String(userId) },
 				},
 				stripeAccountOptions
 			);
 
-			const oneTimeStripePrice = await stripe.prices.create(
+			const oneTimePrice = await stripe.prices.create(
 				{
 					product: stripeProduct.id,
 					unit_amount: unitAmount,
@@ -213,7 +201,7 @@ export const stripeService = {
 				stripeAccountOptions
 			);
 
-			const recurringStripePrices = allowRecurring
+			const recurringPrices = allowRecurring
 				? await Promise.all(
 					RECURRING_INTERVALS.map((interval) =>
 						stripe.prices.create(
@@ -221,10 +209,7 @@ export const stripeService = {
 								product: stripeProduct!.id,
 								unit_amount: recurringAmounts?.[interval] ?? unitAmount,
 								currency,
-								recurring: {
-									interval,
-									interval_count: 1,
-								},
+								recurring: { interval, interval_count: 1 },
 							},
 							stripeAccountOptions
 						)
@@ -232,382 +217,145 @@ export const stripeService = {
 				)
 				: [];
 
-			const product = await db.Product.create(
-				{
-					userId,
-					stripeProductId: stripeProduct.id,
-					name,
-					description: description ?? null,
-					active: true,
-				},
-				{ transaction }
-			);
-
-			const pricePayloads = [
-				{
-					productId: product.id,
-					stripePriceId: oneTimeStripePrice.id,
-					unitAmount: oneTimeStripePrice.unit_amount!,
-					currency: oneTimeStripePrice.currency,
-					type: "one_time" as PriceType,
-					interval: null,
-					intervalCount: null,
-					active: true,
-				},
-				...recurringStripePrices.map((sp) => ({
-					productId: product.id,
-					stripePriceId: sp.id,
-					unitAmount: sp.unit_amount!,
-					currency: sp.currency,
-					type: "recurring" as PriceType,
-					interval: sp.recurring!.interval as PriceInterval,
-					intervalCount: sp.recurring!.interval_count ?? 1,
-					active: true,
-				})),
-			];
-
-			const prices = await db.Price.bulkCreate(pricePayloads, { transaction });
-
-			await transaction.commit();
-
-			return { product, prices };
+			return { stripeProduct, oneTimePrice, recurringPrices };
 		} catch (error) {
-			await transaction.rollback();
-
 			if (stripeProduct) {
-				await stripe.products
-					.update(stripeProduct.id, { active: false }, stripeAccountOptions)
-					.catch((err) =>
-						console.error("Failed to archive orphaned Stripe product:", err)
-					);
+				await stripeService.archiveProductWithPrices({
+					stripeAccountId,
+					stripeProductId: stripeProduct.id,
+					stripePriceIds: [],
+				});
 			}
-
 			throw error;
 		}
 	},
 
-	archiveProduct: async ({ productId, userId }: ArchiveProductParams) => {
-		const user = await db.User.findByPk(userId, {
-			attributes: ["id", "stripeAccountId"],
-		});
-
-		if (!user?.stripeAccountId) {
-			throw new AppError("Seller Stripe account not found", 400);
-		}
-
-		const stripeAccountOptions = { stripeAccount: user.stripeAccountId };
-
-		const product = await db.Product.findOne({
-			where: { id: productId, userId },
-			include: [
-				{
-					model: db.Price,
-					as: "Prices",
-					where: { active: true },
-					required: false,
-				},
-			],
-		});
-
-		if (!product) {
-			throw new AppError("Product not found", 404);
-		}
-
-		if (!product.active) {
-			throw new AppError("Product is already archived", 400);
-		}
-
-		const transaction = await sequelize.transaction();
-		const activePrices = product.Prices || [];
+	archiveProductWithPrices: async ({ stripeAccountId, stripeProductId, stripePriceIds }: ToggleStripeProductParams) => {
+		const stripeAccountOptions = { stripeAccount: stripeAccountId };
 
 		try {
 			await Promise.all(
-				activePrices.map((price: any) =>
-					stripe.prices.update(
-						price.stripePriceId,
-						{ active: false },
-						stripeAccountOptions
-					)
+				stripePriceIds.map((priceId) =>
+					stripe.prices.update(priceId, { active: false }, stripeAccountOptions)
 				)
 			);
 
 			await stripe.products.update(
-				product.stripeProductId,
+				stripeProductId,
 				{ active: false },
 				stripeAccountOptions
 			);
-
-			await db.Price.update(
-				{ active: false },
-				{ where: { productId: product.id, active: true }, transaction }
-			);
-
-			await product.update({ active: false }, { transaction });
-
-			await transaction.commit();
-
-			return product;
 		} catch (error) {
-			await transaction.rollback();
-
-			await stripe.products
-				.update(product.stripeProductId, { active: true }, stripeAccountOptions)
-				.catch((err) =>
-					console.error("Failed to rollback Stripe product archive:", err)
-				);
-
+			await stripeService.restoreProductWithPrices({
+				stripeAccountId,
+				stripeProductId,
+				stripePriceIds,
+			});
 			throw error;
 		}
 	},
 
-	updateProduct: async (productParams: UpdateProductParams): Promise<{ product: Product; prices: Price[] }> => {
-		const {
-			productId,
-			userId,
-			name,
-			description,
-			unitAmount,
-			currency,
-			allowRecurring,
-			recurringAmounts,
-		} = productParams;
+	restoreProductWithPrices: async ({ stripeAccountId, stripeProductId, stripePriceIds }: ToggleStripeProductParams) => {
+		const stripeAccountOptions = { stripeAccount: stripeAccountId };
 
-		const user = await db.User.findByPk(userId, {
-			attributes: ["id", "stripeAccountId"],
-		});
+		await Promise.allSettled([
+			stripe.products.update(stripeProductId, { active: true }, stripeAccountOptions),
+			...stripePriceIds.map((priceId) =>
+				stripe.prices.update(priceId, { active: true }, stripeAccountOptions)
+			),
+		]).catch((err) => console.error("Failed to rollback Stripe archive:", err));
+	},
 
-		if (!user?.stripeAccountId) {
-			throw new AppError("Seller Stripe account not found", 400);
-		}
-
-		const stripeAccountOptions = { stripeAccount: user.stripeAccountId };
-
-		const product = await db.Product.findOne({
-			where: { id: productId, userId },
-			include: [
-				{
-					model: db.Price,
-					as: "Prices",
-					where: { active: true },
-					required: false,
-				},
-			],
-		});
-
-		if (!product) {
-			throw new AppError("Product not found", 404);
-		}
-
-		if (!product.active) {
-			throw new AppError("Cannot update an archived product", 400);
-		}
-
-		const activePrices: Price[] = product.Prices || [];
-		const currentOneTime =
-			activePrices.find((p) => p.type === "one_time") ?? activePrices[0];
-		const currentRecurring = activePrices.filter((p) => p.type === "recurring");
-
-		const currentlyAllowsRecurring = currentRecurring.length > 0;
-		const targetAllowRecurring = allowRecurring ?? currentlyAllowsRecurring;
-
-		const targetOneTimeAmount = unitAmount ?? currentOneTime?.unitAmount;
-		const targetCurrency = currency ?? currentOneTime?.currency ?? "usd";
-
-		if (!targetOneTimeAmount) {
-			throw new AppError(
-				"unitAmount is required when updating product pricing",
-				400
-			);
-		}
-
-		const isProductInfoChanged =
-			(name !== undefined && name !== product.name) ||
-			(description !== undefined && description !== product.description);
-
-		const isOneTimeChanged =
-			!currentOneTime ||
-			targetOneTimeAmount !== currentOneTime.unitAmount ||
-			targetCurrency !== currentOneTime.currency;
-
-		const desiredRecurringByInterval = new Map<
-			RecurringIntervalKey,
-			{ amount: number; currency: string; existing?: Price }
-		>();
-
-		if (targetAllowRecurring) {
-			for (const interval of RECURRING_INTERVALS) {
-				const existing = currentRecurring.find((p) => p.interval === interval);
-				const desiredAmount =
-					recurringAmounts?.[interval] ??
-					existing?.unitAmount ??
-					targetOneTimeAmount;
-
-				desiredRecurringByInterval.set(interval, {
-					amount: desiredAmount,
-					currency: targetCurrency,
-					...(existing ? { existing } : {}),
-				});
-			}
-		}
-
-		const hasRecurringChanges =
-			targetAllowRecurring !== currentlyAllowsRecurring ||
-			RECURRING_INTERVALS.some((interval) => {
-				const desired = desiredRecurringByInterval.get(interval);
-				const existing = currentRecurring.find((p) => p.interval === interval);
-				if (!desired && !existing) return false;
-				if (!desired || !existing) return true;
-				return (
-					desired.amount !== existing.unitAmount ||
-					desired.currency !== existing.currency
-				);
-			});
-
-		if (!isProductInfoChanged && !isOneTimeChanged && !hasRecurringChanges) {
-			return { product, prices: activePrices };
-		}
-
-		const transaction = await sequelize.transaction();
+	syncProductUpdates: async ({
+		                           stripeAccountId,
+		                           stripeProductId,
+		                           productUpdates,
+		                           newOneTimePrice,
+		                           newRecurringPrices,
+		                           stripePriceIdsToArchive,
+	                           }: SyncStripeProductUpdatesParams) => {
+		const stripeAccountOptions = { stripeAccount: stripeAccountId };
 		const createdStripePrices: Stripe.Price[] = [];
 
 		try {
-			if (isProductInfoChanged) {
+			if (productUpdates) {
 				await stripe.products.update(
-					product.stripeProductId,
+					stripeProductId,
+					productUpdates,
+					stripeAccountOptions
+				);
+			}
+
+			let createdOneTimePrice: Stripe.Price | null = null;
+			if (newOneTimePrice) {
+				createdOneTimePrice = await stripe.prices.create(
 					{
-						...(name !== undefined ? { name } : {}),
-						...(description !== undefined ? { description: description ?? "" } : {}),
+						product: stripeProductId,
+						unit_amount: newOneTimePrice.unitAmount,
+						currency: newOneTimePrice.currency,
 					},
 					stripeAccountOptions
 				);
-
-				await product.update(
-					{
-						...(name !== undefined ? { name } : {}),
-						...(description !== undefined ? { description } : {}),
-					},
-					{ transaction }
-				);
+				createdStripePrices.push(createdOneTimePrice);
 			}
 
-			const pricesToArchive: Price[] = [];
-			const newPricePayloads: any[] = [];
-			const keptPrices: Price[] = [];
+			const createdRecurringPrices = await Promise.all(
+				newRecurringPrices.map((rp) =>
+					stripe.prices.create(
+						{
+							product: stripeProductId,
+							unit_amount: rp.unitAmount,
+							currency: rp.currency,
+							recurring: { interval: rp.interval, interval_count: 1 },
+						},
+						stripeAccountOptions
+					)
+				)
+			);
+			createdStripePrices.push(...createdRecurringPrices);
 
-			if (isOneTimeChanged) {
-				if (currentOneTime) {
-					pricesToArchive.push(currentOneTime);
-				}
-
-				const newOneTimeStripe = await stripe.prices.create(
-					{
-						product: product.stripeProductId,
-						unit_amount: targetOneTimeAmount,
-						currency: targetCurrency,
-					},
-					stripeAccountOptions
-				);
-				createdStripePrices.push(newOneTimeStripe);
-
-				newPricePayloads.push({
-					productId: product.id,
-					stripePriceId: newOneTimeStripe.id,
-					unitAmount: newOneTimeStripe.unit_amount!,
-					currency: newOneTimeStripe.currency,
-					type: "one_time" as PriceType,
-					interval: null,
-					intervalCount: null,
-					active: true,
-				});
-			} else if (currentOneTime) {
-				keptPrices.push(currentOneTime);
-			}
-
-			if (!targetAllowRecurring) {
-				pricesToArchive.push(...currentRecurring);
-			} else {
-				for (const interval of RECURRING_INTERVALS) {
-					const desired = desiredRecurringByInterval.get(interval)!;
-					const existing = desired.existing;
-
-					if (
-						existing &&
-						existing.unitAmount === desired.amount &&
-						existing.currency === desired.currency
-					) {
-						keptPrices.push(existing);
-					} else {
-						if (existing) {
-							pricesToArchive.push(existing);
-						}
-
-						const newRecurringStripe = await stripe.prices.create(
-							{
-								product: product.stripeProductId,
-								unit_amount: desired.amount,
-								currency: desired.currency,
-								recurring: { interval, interval_count: 1 },
-							},
-							stripeAccountOptions
-						);
-						createdStripePrices.push(newRecurringStripe);
-
-						newPricePayloads.push({
-							productId: product.id,
-							stripePriceId: newRecurringStripe.id,
-							unitAmount: newRecurringStripe.unit_amount!,
-							currency: newRecurringStripe.currency,
-							type: "recurring" as PriceType,
-							interval,
-							intervalCount: 1,
-							active: true,
-						});
-					}
-				}
-			}
-
-			if (pricesToArchive.length > 0) {
+			if (stripePriceIdsToArchive.length > 0) {
 				await Promise.all(
-					pricesToArchive.map((p) =>
-						stripe.prices.update(p.stripePriceId, { active: false }, stripeAccountOptions)
+					stripePriceIdsToArchive.map((priceId) =>
+						stripe.prices.update(priceId, { active: false }, stripeAccountOptions)
 					)
 				);
-
-				await db.Price.update(
-					{ active: false },
-					{
-						where: { id: pricesToArchive.map((p) => p.id) },
-						transaction,
-					}
-				);
 			}
 
-			const createdPriceRecords =
-				newPricePayloads.length > 0
-					? await db.Price.bulkCreate(newPricePayloads, { transaction })
-					: [];
-
-			await transaction.commit();
-
-			const finalPrices: Price[] = [...keptPrices, ...createdPriceRecords];
-			return { product, prices: finalPrices };
+			return {
+				createdOneTimePrice,
+				createdRecurringPrices,
+				allCreatedStripePriceIds: createdStripePrices.map((p) => p.id),
+			};
 		} catch (error) {
-			await transaction.rollback();
-
-			if (createdStripePrices.length > 0) {
-				await Promise.all(
-					createdStripePrices.map((sp) =>
-						stripe.prices
-							.update(sp.id, { active: false }, stripeAccountOptions)
-							.catch((err) =>
-								console.error("Failed to archive orphaned Stripe price:", err)
-							)
-					)
-				);
-			}
-
+			await stripeService.rollbackProductUpdates({
+				stripeAccountId,
+				createdStripePriceIds: createdStripePrices.map((p) => p.id),
+				archivedStripePriceIds: stripePriceIdsToArchive,
+			});
 			throw error;
 		}
+	},
+
+	rollbackProductUpdates: async ({
+		                               stripeAccountId,
+		                               createdStripePriceIds,
+		                               archivedStripePriceIds,
+	                               }: {
+		stripeAccountId: string;
+		createdStripePriceIds: string[];
+		archivedStripePriceIds: string[];
+	}) => {
+		const stripeAccountOptions = { stripeAccount: stripeAccountId };
+
+		await Promise.allSettled([
+			...createdStripePriceIds.map((id) =>
+				stripe.prices.update(id, { active: false }, stripeAccountOptions)
+			),
+			...archivedStripePriceIds.map((id) =>
+				stripe.prices.update(id, { active: true }, stripeAccountOptions)
+			),
+		]).catch((err) => console.error("Failed to rollback Stripe product updates:", err));
 	},
 
 	refundPayment: async (paymentIntentId: string, stripeAccountId?: string) => {
@@ -621,7 +369,7 @@ export const stripeService = {
 					payment_intent: paymentIntentId,
 					refund_application_fee: true,
 				},
-				stripeAccountId ? { stripeAccount: stripeAccountId } : undefined
+				stripeAccountId ? {stripeAccount: stripeAccountId} : undefined
 			);
 
 			return {
@@ -637,7 +385,7 @@ export const stripeService = {
 		}
 	},
 
-	createCheckoutSession: async ({ userId, items }: CreateCheckoutParams): Promise<string> => {
+	createCheckoutSession: async ({userId, items}: CreateCheckoutParams): Promise<string> => {
 		const user = await db.User.findByPk(userId);
 		if (!user) {
 			throw new AppError("User not found", 404);
@@ -656,7 +404,7 @@ export const stripeService = {
 
 		const priceIds = Array.from(mergedQuantities.keys());
 		const prices = await db.Price.findAll({
-			where: { id: priceIds },
+			where: {id: priceIds},
 			include: [
 				{
 					model: db.Product,
@@ -699,27 +447,27 @@ export const stripeService = {
 
 		if (hasRecurring) {
 			if (prices.length > 1 || mergedQuantities.get(String(firstPrice.id)) !== 1) {
-				throw new AppError("Only one subscription plan (quantity 1) can be purchased at a time",	400);
+				throw new AppError("Only one subscription plan (quantity 1) can be purchased at a time", 400);
 			}
 
 			const existingSub = await db.Subscription.findOne({
 				where: {
 					userId: user.id,
 					status: ["active", "trialing", "past_due"],
-					currentPeriodEnd: { [Op.gt]: new Date() },
+					currentPeriodEnd: {[Op.gt]: new Date()},
 				},
 				include: [
 					{
 						model: db.Price,
 						as: "Price",
-						where: { productId: firstPrice.productId },
+						where: {productId: firstPrice.productId},
 						required: true,
 					},
 				],
 			});
 
 			if (existingSub) {
-				throw new AppError("You have an active subscription for this product, please wait until the current period ends",400);
+				throw new AppError("You have an active subscription for this product, please wait until the current period ends", 400);
 			}
 		}
 
@@ -746,7 +494,7 @@ export const stripeService = {
 
 			totalAmount += price.unitAmount * quantity;
 
-			return { price, quantity };
+			return {price, quantity};
 		});
 
 		const applicationFeeAmount = Math.round((totalAmount * PLATFORM_FEE_PERCENT) / 100);
@@ -762,17 +510,17 @@ export const stripeService = {
 					totalAmount,
 					currency: baseCurrency,
 				},
-				{ transaction }
+				{transaction}
 			);
 
 			await db.OrderItem.bulkCreate(
-				resolvedItems.map(({ price, quantity }) => ({
+				resolvedItems.map(({price, quantity}) => ({
 					orderId: order.id,
 					priceId: price.id,
 					quantity,
 					unitAmount: price.unitAmount,
 				})),
-				{ transaction }
+				{transaction}
 			);
 
 			await transaction.commit();
@@ -791,7 +539,7 @@ export const stripeService = {
 			{
 				customer_email: user.email,
 				mode: hasRecurring ? "subscription" : "payment",
-				line_items: resolvedItems.map(({ price, quantity }) => ({
+				line_items: resolvedItems.map(({price, quantity}) => ({
 					price: price.stripePriceId,
 					quantity,
 				})),
@@ -821,16 +569,16 @@ export const stripeService = {
 		);
 
 		if (!session.url) {
-			await order.update({ statusId: statusMap.failed });
+			await order.update({statusId: statusMap.failed});
 			throw new AppError("Failed to generate Stripe checkout URL", 500);
 		}
 
-		await order.update({ stripeCheckoutSessionId: session.id });
+		await order.update({stripeCheckoutSessionId: session.id});
 
 		return session.url;
 	},
 
-	cancelCheckoutSession: async ({ userId, orderId }: CancelCheckoutParams): Promise<void> => {
+	cancelCheckoutSession: async ({userId, orderId}: CancelCheckoutParams): Promise<void> => {
 		const order = await db.Order.findOne({
 			where: {
 				id: orderId,
@@ -879,7 +627,7 @@ export const stripeService = {
 		if (order.stripeCheckoutSessionId) {
 			try {
 				const stripeOptions = sellerStripeAccountId
-					? { stripeAccount: sellerStripeAccountId }
+					? {stripeAccount: sellerStripeAccountId}
 					: undefined;
 
 				const session = await stripe.checkout.sessions.retrieve(
@@ -904,7 +652,7 @@ export const stripeService = {
 		}
 
 		const cancelledStatusId = await db.OrderStatus.getIdByCode("cancelled");
-		await order.update({ statusId: cancelledStatusId });
+		await order.update({statusId: cancelledStatusId});
 	},
 
 	handleWebhookEvent: async (rawBody: Buffer, signature: string) => {

@@ -314,42 +314,6 @@ export const updateProduct = async (payload: UpdateProductPayload) => {
 	}
 };
 
-export const createCheckoutSession = async (items: CheckoutItemPayload[]) => {
-	try {
-		if (!Array.isArray(items) || items.length === 0) {
-			return { success: false, message: "Your cart is empty." };
-		}
-
-		const response = await fetch(`${BASE_URL}/product/checkout`, {
-			method: "POST",
-			headers: getAuthHeaders(),
-			body: JSON.stringify({ items }),
-		});
-
-		if (!response.ok) {
-			const errData = await response.json().catch(() => ({}));
-			return {
-				success: false,
-				message: errData.message || "Failed to start checkout session.",
-			};
-		}
-
-		const data = await response.json();
-
-		if (!data.url) {
-			return { success: false, message: "Checkout URL was not returned." };
-		}
-
-		return {
-			success: true,
-			message: "Checkout session created!",
-			url: data.url,
-		};
-	} catch (error) {
-		return { success: false, message: "Failed to start checkout session." };
-	}
-};
-
 export const archiveProduct = async (productId: number | string) => {
 	try {
 		if (!productId) {
@@ -383,6 +347,42 @@ export const archiveProduct = async (productId: number | string) => {
 			success: false,
 			message: "Failed to archive product.",
 		};
+	}
+};
+
+export const createCheckoutSession = async (items: CheckoutItemPayload[]) => {
+	try {
+		if (!Array.isArray(items) || items.length === 0) {
+			return { success: false, message: "Your cart is empty." };
+		}
+
+		const response = await fetch(`${BASE_URL}/product/checkout`, {
+			method: "POST",
+			headers: getAuthHeaders(),
+			body: JSON.stringify({ items }),
+		});
+
+		if (!response.ok) {
+			const errData = await response.json().catch(() => ({}));
+			return {
+				success: false,
+				message: errData.message || "Failed to start checkout session.",
+			};
+		}
+
+		const data = await response.json();
+
+		if (!data.url) {
+			return { success: false, message: "Checkout URL was not returned." };
+		}
+
+		return {
+			success: true,
+			message: "Checkout session created!",
+			url: data.url,
+		};
+	} catch (error) {
+		return { success: false, message: "Failed to start checkout session." };
 	}
 };
 

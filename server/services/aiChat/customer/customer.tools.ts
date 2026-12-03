@@ -1,8 +1,8 @@
 import { type ChatCompletionTool } from "openai/resources/chat/completions";
-import { aiHelpers } from "./aichat.helper.js";
+import { aiHelpers } from "./customer.helper.js";
 import { productService } from "@/services/product.service.js";
-import type { CartItem, SearchProductsArgs, ToolContext, ToolHandler } from "./aichat.types.js";
 import { stripeService } from "@/services/stripe/stripe.service.js";
+import type { CartItem, SearchProductsArgs, ToolContext, ToolHandler } from "./customer.types.js";
 
 export const toolDefinitions: ChatCompletionTool[] = [
 	{

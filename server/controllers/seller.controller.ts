@@ -16,11 +16,3 @@ export const getSellerAccountStatus = async (req: Request, res: Response) => {
 
 	return res.status(200).json({ success: true, data: status	});
 }
-
-export const getDashboardLink = async (req: Request, res: Response) => {
-	const userId = res.locals.user!.id;
-
-	const link = await stripeService.createLoginLink(userId);
-
-	return res.status(200).json({ success: true, data: link	});
-}

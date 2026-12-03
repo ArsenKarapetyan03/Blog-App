@@ -1,13 +1,17 @@
 import { Router } from "express";
 import { authMiddleware } from "@/middleware/authMiddleware.js";
-import { getAllProducts, getMyProducts, getProductById } from "@/controllers/product.controller.js";
+import {
+	getAllProducts,
+	getMyProducts,
+	getProductById,
+	createProduct,
+	updateProduct,
+	archiveProduct,
+} from "@/controllers/product.controller.js";
 import {
 	createCheckoutSession,
-	createProduct,
 	handleWebhook,
-	archiveProduct,
-	updateProduct,
-	cancelCheckoutSession
+	cancelCheckoutSession,
 } from "@/controllers/stripe.controller.js";
 
 const router = Router();
