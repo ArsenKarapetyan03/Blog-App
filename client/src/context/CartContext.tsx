@@ -13,7 +13,9 @@ interface CartContextType {
 	totalItems: number;
 	openCart: () => void;
 	closeCart: () => void;
-	addToCart: (product: Product, selectedPrice?: Price) => void;
+	addToCart: (product: Product, selectedPrice?: Price, quantity?: number) => void;
+	removeFromCart: (priceId: string | number) => void;
+	updateQuantity: (priceId: string | number, delta: number) => void;
 	clearCart: () => void;
 	buyNow: (priceId: number | string, quantity?: number) => Promise<void>;
 	buyingPriceId: number | string | null;
@@ -48,7 +50,9 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({	children
 	}, []);
 
 	useEffect(() => {
-		if (!isCartLoaded) return;
+		if (!isCartLoaded) {
+			return;
+		}
 		try {
 			localStorage.setItem("shopping_cart", JSON.stringify(cart));
 		} catch (e) {
@@ -64,9 +68,11 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({	children
 		});
 	};
 
-	const addToCart = (product: Product, selectedPrice?: Price) => {
+	const addToCart = (product: Product, selectedPrice?: Price, quantity: number = 1) => {
 		const targetPrice = selectedPrice || product.Prices?.[0];
-		if (!targetPrice) return;
+		if (!targetPrice) {
+			return;
+		}
 
 		setCart((prevCart) => {
 			const existingIndex = prevCart.findIndex(
@@ -77,7 +83,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({	children
 				const updated = [...prevCart];
 				updated[existingIndex] = {
 					...updated[existingIndex],
-					quantity: updated[existingIndex].quantity + 1,
+					quantity: updated[existingIndex].quantity + quantity,
 				};
 				return updated;
 			}
@@ -90,14 +96,14 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({	children
 					name: product.name,
 					unitAmount: targetPrice.unitAmount,
 					currency: targetPrice.currency,
-					quantity: 1,
+					quantity,
 				},
 			];
 		});
 
 		notification.success({
 			title: "Added to Cart",
-			description: `${product.name} has been added to your cart.`,
+			description: `${quantity}x ${product.name} has been added to your cart.`,
 			placement: "topRight",
 			duration: 2,
 		});
@@ -200,6 +206,8 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({	children
 				openCart: () => setIsCartOpen(true),
 				closeCart: () => setIsCartOpen(false),
 				addToCart,
+				removeFromCart,
+				updateQuantity,
 				clearCart,
 				buyNow,
 				buyingPriceId,

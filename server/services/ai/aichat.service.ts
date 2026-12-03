@@ -12,6 +12,21 @@ const ai = new OpenAI({
 const MODEL = "openai/gpt-oss-120b";
 
 export const aiChatService = {
+	getMessages: async (userId: number) => {
+		const history = aiHelpers.getOrCreateSession(userId);
+
+		return history
+			.filter((msg) =>
+				(msg.role === "user" || msg.role === "assistant") &&
+				typeof msg.content === "string" &&
+				msg.content.trim().length > 0
+			)
+			.map((msg) => ({
+				role: msg.role,
+				content: msg.content,
+			}));
+	},
+
 	sendMessage: async (userId: number, content: string, cartItems: CartItem[]) => {
 		const history = aiHelpers.getOrCreateSession(userId);
 		history.push({ role: "user", content });
@@ -68,7 +83,7 @@ export const aiChatService = {
 
 			history.push(assistantMessage);
 		}
-		// console.log(assistantMessage);
+
 		return {
 			reply: assistantMessage.content ?? "",
 			cartActions: context.cartActions ?? [],

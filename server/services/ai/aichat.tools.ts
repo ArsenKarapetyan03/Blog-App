@@ -44,6 +44,24 @@ export const toolDefinitions: ChatCompletionTool[] = [
 	{
 		type: "function",
 		function: {
+			name: "removeFromCart",
+			description: "Remove a product from the user's local cart using its productId.",
+			parameters: {
+				type: "object",
+				properties: {
+					productId: { type: "number" },
+					quantity: {
+						type: "number",
+						description: "Optional quantity to remove. Omit to remove the item completely.",
+					},
+				},
+				required: ["productId"],
+			},
+		},
+	},
+	{
+		type: "function",
+		function: {
 			name: "getCart",
 			description: "Get the items currently in the user's cart along with product names, prices, and total cost.",
 			parameters: {
@@ -90,12 +108,12 @@ const toolHandlers: Record<string, ToolHandler<any>> = {
 			return JSON.stringify({error: "Invalid productId."});
 		}
 
-		const product = await productService.getProductById(productId);
-		if (!product) {
+		const Product = await productService.getProductById(productId);
+		if (!Product) {
 			return JSON.stringify({error: `No product found with productId ${productId}.`});
 		}
 
-		if (product.Seller?.id === context.userId) {
+		if (Product.Seller?.id === context.userId) {
 			return JSON.stringify({error: "You cannot add your own product to your cart."});
 		}
 
@@ -103,7 +121,7 @@ const toolHandlers: Record<string, ToolHandler<any>> = {
 			type: "ADD_ITEM",
 			productId,
 			quantity,
-			product: aiHelpers.formatProductsForAI([product], context.userId).at(0),
+			Product,
 		});
 
 		const existingItem = context.cartItems?.find((i) => i.productId === productId);
@@ -117,9 +135,56 @@ const toolHandlers: Record<string, ToolHandler<any>> = {
 			success: true,
 			added: {
 				productId,
-				name: product.name,
+				name: Product.name,
 				quantity,
 			},
+		});
+	},
+
+	removeFromCart: async (args: Partial<CartItem>, context: ToolContext) => {
+		const productId = Number(args.productId);
+		if (!Number.isFinite(productId) || productId <= 0) {
+			return JSON.stringify({ error: "Invalid productId." });
+		}
+
+		const items = context.cartItems ?? [];
+		const existingIndex = items.findIndex((item) => item.productId === productId);
+
+		if (existingIndex === -1) {
+			return JSON.stringify({ error: "That product is not in your cart." });
+		}
+
+		const existingItem = items[existingIndex]!;
+		const removeQty =	args.quantity !== undefined ? Math.max(1, Math.floor(Number(args.quantity))) : existingItem.quantity;
+
+		const remainingQty = existingItem.quantity - removeQty;
+
+		if (remainingQty <= 0) {
+			items.splice(existingIndex, 1);
+			context.cartActions?.push({
+				type: "REMOVE_ITEM",
+				productId,
+			});
+
+			return JSON.stringify({
+				success: true,
+				removedCompletely: true,
+				productId,
+			});
+		}
+
+		existingItem.quantity = remainingQty;
+		context.cartActions?.push({
+			type: "UPDATE_QUANTITY",
+			productId,
+			quantity: remainingQty,
+		});
+
+		return JSON.stringify({
+			success: true,
+			removedCompletely: false,
+			productId,
+			remainingQuantity: remainingQty,
 		});
 	},
 

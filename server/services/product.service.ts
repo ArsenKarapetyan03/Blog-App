@@ -51,7 +51,7 @@ export const productService = {
 	getProductById: async (productId: number) => {
 		const product = await db.Product.findOne({
 			where: {id: productId},
-			attributes: {exclude: ["stripeProductId"]},
+			attributes: {exclude: ["stripeProductId", "userId"]},
 			include: [
 				{
 					model: db.Price,
@@ -63,7 +63,7 @@ export const productService = {
 				{
 					model: db.User,
 					as: "Seller",
-					attributes: ["id", "name"],
+					attributes: ["id", "email", "name"],
 				}
 			],
 		});

@@ -16,10 +16,10 @@ export interface SearchProductsArgs {
 }
 
 export interface CartAction {
-	type: "ADD_ITEM" | "CLEAR_CART";
+	type: "ADD_ITEM" | "REMOVE_ITEM" | "UPDATE_QUANTITY" |  "CLEAR_CART";
 	productId?: number;
 	quantity?: number;
-	product?: unknown;
+	Product?: unknown;
 }
 
 export type ToolHandler<TArgs = Record<string, unknown>> = (
