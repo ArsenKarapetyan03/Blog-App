@@ -53,10 +53,20 @@ export default function ProductForm({initialData}: ProductFormProps) {
 			return;
 		}
 
+		const productId = initialData?.id;
+
+		if (isEditing && productId === undefined) {
+			notification.error({
+				title: "Error",
+				description: "Invalid product ID.",
+				placement: "topRight",
+			});
+			return;
+		}
+
 		setSubmitting(true);
 
-		const payload = {
-			...(isEditing && initialData && { productId: String(initialData.id) }),
+		const basePayload = {
 			name,
 			description,
 			priceInDollars,
@@ -74,9 +84,9 @@ export default function ProductForm({initialData}: ProductFormProps) {
 
 		try {
 			const result =
-				isEditing && initialData
-					? await updateProduct(payload)
-					: await createProduct(payload);
+				isEditing && productId !== undefined
+					? await updateProduct({ productId, ...basePayload })
+					: await createProduct(basePayload);
 
 			if (!result.success) {
 				notification.error({
@@ -97,7 +107,7 @@ export default function ProductForm({initialData}: ProductFormProps) {
 				placement: "topRight",
 			});
 
-			router.push("/my-products");
+			router.push("/seller-portal");
 			router.refresh();
 		} catch (err) {
 			notification.error({

@@ -5,6 +5,8 @@ import { BASE_URL } from "@/config/api";
 import type { Product } from "@/types/types";
 import { useCart } from "@/context/CartContext";
 
+export type AssistantMode = "customer" | "seller";
+
 export interface ChatMessage {
 	role: "user" | "assistant";
 	content: string;
@@ -17,7 +19,7 @@ export interface CartItemPayload {
 
 export interface AIChatRequestPayload {
 	message: string;
-	items: CartItemPayload[];
+	items?: CartItemPayload[];
 }
 
 export interface AiCartAction {
@@ -28,17 +30,25 @@ export interface AiCartAction {
 	Product?: Product;
 }
 
+export interface AiSellerAction {
+	type: "PRODUCT_CREATED" | "PRODUCT_UPDATED" | "PRODUCT_ARCHIVED";
+	productId?: number;
+	Product?: Product;
+}
+
 export interface AIChatResponseData {
 	reply: string;
 	cartActions?: AiCartAction[];
 	checkoutUrl?: string;
+	sellerActions?: AiSellerAction[];
 }
 
-export async function getAIChatMessages(): Promise<ChatMessage[]> {
+export async function getAIChatMessages(mode: AssistantMode = "customer"): Promise<ChatMessage[]> {
 	try {
 		const token = Cookies.get("token");
+		const endpoint = mode === "seller" ? `${BASE_URL}/ai-chat/seller` : `${BASE_URL}/ai-chat/customer`;
 
-		const response = await fetch(`${BASE_URL}/ai-chat`, {
+		const response = await fetch(endpoint, {
 			headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
 		});
 
@@ -53,19 +63,30 @@ export async function getAIChatMessages(): Promise<ChatMessage[]> {
 	}
 }
 
-export async function sendAIChatMessage(message: string,	items: CartItemPayload[]): Promise<AIChatResponseData> {
+export async function sendAIChatMessage(
+	message: string,
+	items: CartItemPayload[] = [],
+	mode: AssistantMode = "customer"
+): Promise<AIChatResponseData> {
 	try {
 		const token = Cookies.get("token");
+		const isSeller = mode === "seller";
 
-		const payload: AIChatRequestPayload = {
-			message,
-			items: items.map((item) => ({
-				productId: Number(item.productId),
-				quantity: Number(item.quantity),
-			})),
-		};
+		const endpoint = isSeller
+			? `${BASE_URL}/ai-chat/seller`
+			: `${BASE_URL}/ai-chat/customer`;
 
-		const response = await fetch(`${BASE_URL}/ai-chat`, {
+		const payload: AIChatRequestPayload = isSeller
+			? { message }
+			: {
+				message,
+				items: items.map((item) => ({
+					productId: Number(item.productId),
+					quantity: Number(item.quantity),
+				})),
+			};
+
+		const response = await fetch(endpoint, {
 			method: "POST",
 			headers: {
 				"Content-Type": "application/json",
@@ -75,7 +96,7 @@ export async function sendAIChatMessage(message: string,	items: CartItemPayload[
 		});
 
 		if (!response.ok) {
-			return { reply: "", cartActions: [] };
+			return { reply: "Sorry. Server error", cartActions: [], sellerActions: [] };
 		}
 
 		const result = await response.json();
@@ -83,9 +104,10 @@ export async function sendAIChatMessage(message: string,	items: CartItemPayload[
 			reply: result?.data?.reply ?? "",
 			cartActions: result?.data?.cartActions ?? [],
 			checkoutUrl: result?.data?.checkoutUrl,
+			sellerActions: result?.data?.sellerActions ?? [],
 		};
 	} catch {
-		return { reply: "", cartActions: [] };
+		return { reply: "", cartActions: [], sellerActions: [] };
 	}
 }
 

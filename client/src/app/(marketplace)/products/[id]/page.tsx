@@ -158,7 +158,7 @@ const ProductDetailPage: React.FC = () => {
 									<div className="flex flex-col gap-3 sm:flex-row">
 										{isOwnProduct ? (
 											<button
-												onClick={() => router.push(`/my-products/${product.id}`)}
+												onClick={() => router.push(`/seller-portal/${product.id}`)}
 												className="w-full rounded-lg border border-gray-300 bg-gray-50 px-4 py-3 text-sm font-medium text-gray-700 transition hover:bg-gray-100 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200"
 											>
 												Manage Your Product

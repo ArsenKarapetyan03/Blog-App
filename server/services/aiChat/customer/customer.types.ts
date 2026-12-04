@@ -3,6 +3,13 @@ export interface CartItem {
 	quantity: number;
 }
 
+export interface CheckoutItem {
+	productId: number;
+	priceId: number;
+	quantity?: number;
+	isSubscription?: boolean;
+}
+
 export interface ToolContext {
 	userId: number;
 	cartItems: CartItem[];
@@ -16,7 +23,7 @@ export interface SearchProductsArgs {
 }
 
 export interface CartAction {
-	type: "ADD_ITEM" | "REMOVE_ITEM" | "UPDATE_QUANTITY" |  "CLEAR_CART";
+	type: "ADD_ITEM" | "REMOVE_ITEM" | "UPDATE_QUANTITY" | "CLEAR_CART";
 	productId?: number;
 	quantity?: number;
 	Product?: unknown;

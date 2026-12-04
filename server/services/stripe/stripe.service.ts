@@ -88,12 +88,12 @@ export const stripeService = {
 	getSellerStripeBalance: async (userId: number) => {
 		const user = await db.User.findByPk(userId);
 		if (!user?.stripeAccountId) {
-			return { availableAmount: 0, pendingAmount: 0, currency: "usd" };
+			return {availableAmount: 0, pendingAmount: 0, currency: "usd"};
 		}
 
 		const balance = await stripe.balance.retrieve(
 			{},
-			{ stripeAccount: user.stripeAccountId }
+			{stripeAccount: user.stripeAccountId}
 		);
 
 		const currency =
@@ -121,8 +121,8 @@ export const stripeService = {
 
 		const accountLink = await stripe.accountLinks.create({
 			account: stripeAccountId,
-			refresh_url: `${process.env.FRONTEND_URL}/my-products?onboarding=refresh`,
-			return_url: `${process.env.FRONTEND_URL}/my-products?onboarding=complete`,
+			refresh_url: `${process.env.FRONTEND_URL}/seller-portal?onboarding=refresh`,
+			return_url: `${process.env.FRONTEND_URL}/seller-portal?onboarding=complete`,
 			type: "account_onboarding",
 		});
 
@@ -179,15 +179,15 @@ export const stripeService = {
 			recurringAmounts,
 		} = params;
 
-		const stripeAccountOptions = { stripeAccount: stripeAccountId };
+		const stripeAccountOptions = {stripeAccount: stripeAccountId};
 		let stripeProduct: Stripe.Product | null = null;
 
 		try {
 			stripeProduct = await stripe.products.create(
 				{
 					name,
-					...(description ? { description } : {}),
-					metadata: { userId: String(userId) },
+					...(description ? {description} : {}),
+					metadata: {userId: String(userId)},
 				},
 				stripeAccountOptions
 			);
@@ -209,7 +209,7 @@ export const stripeService = {
 								product: stripeProduct!.id,
 								unit_amount: recurringAmounts?.[interval] ?? unitAmount,
 								currency,
-								recurring: { interval, interval_count: 1 },
+								recurring: {interval, interval_count: 1},
 							},
 							stripeAccountOptions
 						)
@@ -217,7 +217,7 @@ export const stripeService = {
 				)
 				: [];
 
-			return { stripeProduct, oneTimePrice, recurringPrices };
+			return {stripeProduct, oneTimePrice, recurringPrices};
 		} catch (error) {
 			if (stripeProduct) {
 				await stripeService.archiveProductWithPrices({
@@ -230,19 +230,19 @@ export const stripeService = {
 		}
 	},
 
-	archiveProductWithPrices: async ({ stripeAccountId, stripeProductId, stripePriceIds }: ToggleStripeProductParams) => {
-		const stripeAccountOptions = { stripeAccount: stripeAccountId };
+	archiveProductWithPrices: async ({stripeAccountId, stripeProductId, stripePriceIds}: ToggleStripeProductParams) => {
+		const stripeAccountOptions = {stripeAccount: stripeAccountId};
 
 		try {
 			await Promise.all(
 				stripePriceIds.map((priceId) =>
-					stripe.prices.update(priceId, { active: false }, stripeAccountOptions)
+					stripe.prices.update(priceId, {active: false}, stripeAccountOptions)
 				)
 			);
 
 			await stripe.products.update(
 				stripeProductId,
-				{ active: false },
+				{active: false},
 				stripeAccountOptions
 			);
 		} catch (error) {
@@ -255,26 +255,27 @@ export const stripeService = {
 		}
 	},
 
-	restoreProductWithPrices: async ({ stripeAccountId, stripeProductId, stripePriceIds }: ToggleStripeProductParams) => {
-		const stripeAccountOptions = { stripeAccount: stripeAccountId };
+	restoreProductWithPrices: async ({stripeAccountId, stripeProductId, stripePriceIds}: ToggleStripeProductParams) => {
+		const stripeAccountOptions = {stripeAccount: stripeAccountId};
 
 		await Promise.allSettled([
-			stripe.products.update(stripeProductId, { active: true }, stripeAccountOptions),
+			stripe.products.update(stripeProductId, {active: true}, stripeAccountOptions),
 			...stripePriceIds.map((priceId) =>
-				stripe.prices.update(priceId, { active: true }, stripeAccountOptions)
+				stripe.prices.update(priceId, {active: true}, stripeAccountOptions)
 			),
 		]).catch((err) => console.error("Failed to rollback Stripe archive:", err));
 	},
 
-	syncProductUpdates: async ({
-		                           stripeAccountId,
-		                           stripeProductId,
-		                           productUpdates,
-		                           newOneTimePrice,
-		                           newRecurringPrices,
-		                           stripePriceIdsToArchive,
-	                           }: SyncStripeProductUpdatesParams) => {
-		const stripeAccountOptions = { stripeAccount: stripeAccountId };
+	syncProductUpdates: async (
+		{
+			stripeAccountId,
+			stripeProductId,
+			productUpdates,
+			newOneTimePrice,
+			newRecurringPrices,
+			stripePriceIdsToArchive,
+		}: SyncStripeProductUpdatesParams) => {
+		const stripeAccountOptions = {stripeAccount: stripeAccountId};
 		const createdStripePrices: Stripe.Price[] = [];
 
 		try {
@@ -306,7 +307,7 @@ export const stripeService = {
 							product: stripeProductId,
 							unit_amount: rp.unitAmount,
 							currency: rp.currency,
-							recurring: { interval: rp.interval, interval_count: 1 },
+							recurring: {interval: rp.interval, interval_count: 1},
 						},
 						stripeAccountOptions
 					)
@@ -317,7 +318,7 @@ export const stripeService = {
 			if (stripePriceIdsToArchive.length > 0) {
 				await Promise.all(
 					stripePriceIdsToArchive.map((priceId) =>
-						stripe.prices.update(priceId, { active: false }, stripeAccountOptions)
+						stripe.prices.update(priceId, {active: false}, stripeAccountOptions)
 					)
 				);
 			}
@@ -346,14 +347,14 @@ export const stripeService = {
 		createdStripePriceIds: string[];
 		archivedStripePriceIds: string[];
 	}) => {
-		const stripeAccountOptions = { stripeAccount: stripeAccountId };
+		const stripeAccountOptions = {stripeAccount: stripeAccountId};
 
 		await Promise.allSettled([
 			...createdStripePriceIds.map((id) =>
-				stripe.prices.update(id, { active: false }, stripeAccountOptions)
+				stripe.prices.update(id, {active: false}, stripeAccountOptions)
 			),
 			...archivedStripePriceIds.map((id) =>
-				stripe.prices.update(id, { active: true }, stripeAccountOptions)
+				stripe.prices.update(id, {active: true}, stripeAccountOptions)
 			),
 		]).catch((err) => console.error("Failed to rollback Stripe product updates:", err));
 	},

@@ -82,7 +82,7 @@ const MyProductsPage: React.FC = () => {
 					getSellerStatus(),
 				]);
 
-				setProducts(productsData);
+				setProducts(productsData.products);
 
 				if (balanceRes.success && balanceRes.data) {
 					setBalance(balanceRes.data);
@@ -181,7 +181,7 @@ const MyProductsPage: React.FC = () => {
 
 				{!loading && isSellerReady && (
 					<Link
-						href="/client/src/app/(marketplace)/my-products/new"
+						href="/seller-portal/new"
 						className="self-start rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-500 sm:self-auto"
 					>
 						+ Add Product
@@ -225,7 +225,7 @@ const MyProductsPage: React.FC = () => {
 
 					{isSellerReady ? (
 						<Link
-							href="/client/src/app/(marketplace)/my-products/new"
+							href="/seller-portal/new"
 							className="mt-4 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-500"
 						>
 							Create your first product

@@ -173,16 +173,23 @@ export const productService = {
 			recurringAmounts,
 		} = productParams;
 
-		const user = await db.User.findByPk(userId, {
-			attributes: ["id", "stripeAccountId"],
-		});
+		const sellerStatus = await stripeService.checkSellerAccountStatus(userId);
 
-		if (!user?.stripeAccountId) {
+		if (!sellerStatus.hasSellerAccount || !sellerStatus.stripeAccountId) {
 			throw new AppError("Please connect your Stripe account before creating products.", 400);
 		}
 
+		if (!sellerStatus.isOnboardingComplete || !sellerStatus.payoutsEnabled) {
+			throw new AppError(
+				"Please complete your Stripe account onboarding before creating products.",
+				400
+			);
+		}
+
+		const stripeAccountId = sellerStatus.stripeAccountId;
+
 		const { stripeProduct, oneTimePrice, recurringPrices } = await stripeService.createProductWithPrices({
-			stripeAccountId: user.stripeAccountId,
+			stripeAccountId,
 			userId,
 			name,
 			...(description !== undefined ? { description } : {}),
@@ -237,7 +244,7 @@ export const productService = {
 			await transaction.rollback();
 
 			await stripeService.archiveProductWithPrices({
-				stripeAccountId: user.stripeAccountId,
+				stripeAccountId,
 				stripeProductId: stripeProduct.id,
 				stripePriceIds: [oneTimePrice.id, ...recurringPrices.map((p) => p.id)],
 			});

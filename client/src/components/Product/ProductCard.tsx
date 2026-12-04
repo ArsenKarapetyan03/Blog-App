@@ -44,8 +44,8 @@ export const ProductCard: React.FC<ProductCardProps> = (
 			<Link
 				href={
 					isOwnProduct
-						? `/client/src/app/(marketplace)/my-products/${product.id}`
-						: `/client/src/app/(marketplace)/products/${product.id}`
+						? `/seller-portal/${product.id}`
+						: `/products/${product.id}`
 				}
 				className="group flex flex-col focus:outline-none"
 			>

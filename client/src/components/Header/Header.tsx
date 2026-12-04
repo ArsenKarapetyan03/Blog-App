@@ -18,6 +18,7 @@ export const Header = () => {
 				{isAuthenticated && <>
             <HeaderLink text="Subscriptions" href="/subscriptions" />
 						<HeaderLink text="My Orders" href="/orders" />
+            <HeaderLink text="Seller Dashboard" href="/seller-portal" />
 						<HeaderLink text="Messages" href="/messages" />
         </>}
 			</div>

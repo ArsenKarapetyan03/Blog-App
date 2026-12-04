@@ -77,7 +77,7 @@ const ProductPage = ({params}: { params: Promise<{ id: string }> }) => {
 						placement: "topRight",
 					});
 
-					router.push("/my-products");
+					router.push("/seller-portal");
 					router.refresh();
 				} finally {
 					setArchiving(false);
@@ -113,7 +113,7 @@ const ProductPage = ({params}: { params: Promise<{ id: string }> }) => {
 					The product you are looking for may have been removed or does not exist.
 				</p>
 				<Link
-					href="/my-products"
+					href="/seller-portal"
 					className="inline-block mt-2 px-4 py-2 text-sm font-medium text-slate-700 dark:text-gray-300 bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-700 rounded-lg hover:bg-slate-50 dark:hover:bg-gray-800 transition"
 				>
 					Back to My Products
@@ -155,7 +155,7 @@ const ProductPage = ({params}: { params: Promise<{ id: string }> }) => {
 					<div className="flex items-center gap-3">
 						<button
 							type="button"
-							onClick={() => router.push(`/my-products/${product.id}/edit`)}
+							onClick={() => router.push(`/seller-portal/${product.id}/edit`)}
 							className="rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 px-4 py-2 text-sm font-medium text-gray-700 dark:text-gray-300 shadow-sm transition hover:bg-gray-50 dark:hover:bg-gray-800 cursor-pointer"
 						>
 							Edit
@@ -221,17 +221,6 @@ const ProductPage = ({params}: { params: Promise<{ id: string }> }) => {
 								#{product.id}
 							</dd>
 						</div>
-
-						{product.shippingInterval && (
-							<div>
-								<dt className="text-xs font-medium text-slate-400">
-									Shipping Interval
-								</dt>
-								<dd className="mt-1 font-medium text-slate-800 dark:text-gray-200">
-									Every {product.shippingInterval}
-								</dd>
-							</div>
-						)}
 
 						<div className="pt-3 border-t border-slate-200 dark:border-gray-800 grid grid-cols-2 gap-2">
 							<div>

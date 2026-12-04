@@ -9,6 +9,15 @@ export interface SellerAction {
 	Product?: unknown;
 }
 
+export interface CreateProductArgs {
+	name: string;
+	description?: string;
+	price: number;
+	currency?: string;
+	allowRecurring?: boolean;
+	recurringPrices?: RecurringAmounts;
+}
+
 export interface GetOwnProductsArgs {
 	searchString?: string;
 	limit?: number;
@@ -19,13 +28,15 @@ export interface GetOneProductArgs {
 	productId: number;
 }
 
-export interface CreateProductArgs {
-	name: string;
-	description: string;
-	price: number;
-	currency?: string;
-	type?: "one_time" | "recurring";
+interface RecurringPricesInput {
+	day?: number;
+	week?: number;
+	month?: number;
+	year?: number;
 }
+
+export type RecurringIntervalKey = "day" | "week" | "month" | "year";
+export type RecurringAmounts = Partial<Record<RecurringIntervalKey, number>>;
 
 export interface UpdateProductArgs {
 	productId: number;

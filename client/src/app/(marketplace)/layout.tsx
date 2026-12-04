@@ -10,7 +10,6 @@ export default async function MarketplaceLayout({ children }: { children: React.
 
 			<AIAssistant
 				title="Shopping Assistant"
-				initialMessage="Hi! Need help finding a product or checking your cart?"
 			/>
 		</CartProvider>
 	);

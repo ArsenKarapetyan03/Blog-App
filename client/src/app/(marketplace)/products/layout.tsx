@@ -28,15 +28,6 @@ export default async function ProductsLayout({ children }: { children: React.Rea
 				</div>
 
 				<div className="flex flex-wrap items-center gap-3">
-					{isAuthenticated && (
-						<Link
-							href="/my-products"
-							className="inline-flex shrink-0 items-center justify-center gap-2 rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-900 transition-colors hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-900 dark:text-white dark:hover:bg-gray-800"
-						>
-							My products
-						</Link>
-					)}
-
 					<CartButton />
 				</div>
 			</div>

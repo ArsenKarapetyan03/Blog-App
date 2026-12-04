@@ -2,14 +2,23 @@ import { type ChatCompletionTool } from "openai/resources/chat/completions";
 import { aiHelpers } from "./customer.helper.js";
 import { productService } from "@/services/product.service.js";
 import { stripeService } from "@/services/stripe/stripe.service.js";
-import type { CartItem, SearchProductsArgs, ToolContext, ToolHandler } from "./customer.types.js";
+import type {
+	CartItem,
+	CheckoutItem,
+	SearchProductsArgs,
+	ToolContext,
+	ToolHandler
+} from "./customer.types.js";
+import { subscriptionService } from "@/services/subscription.service.js";
+import { AppError } from "@/utils/ErrorHandlers/app.error.js";
+import { orderService } from "@/services/order.service.js";
 
 export const toolDefinitions: ChatCompletionTool[] = [
 	{
 		type: "function",
 		function: {
 			name: "searchProducts",
-			description: "Search for products by checking both the product name and description. ",
+			description: "Search for products by checking both the product name and description. Dont include in reply unnecessary info about product like id",
 			parameters: {
 				type: "object",
 				properties: {
@@ -74,12 +83,93 @@ export const toolDefinitions: ChatCompletionTool[] = [
 		type: "function",
 		function: {
 			name: "createCheckout",
-			description: "Create a checkout session for the user's current cart. Only call this after the user confirms their cart items and total price. Before sending message 'Empty cart' check cart again ",
+			description: "Creates a Stripe checkout session. Pass items with priceId or isSubscription=true for direct subscription checkout. Leave items empty to checkout the current shopping cart.",
 			parameters: {
 				type: "object",
-				properties: {},
+				properties: {
+					items: {
+						type: "array",
+						description: "Required for direct subscription checkout. Omit when checking out the shopping cart.",
+						items: {
+							type: "object",
+							properties: {
+								productId: { type: "number", description: "The product ID" },
+								priceId: { type: "number", description: "The database Price ID (use the recurring price ID for subscriptions)" },
+								isSubscription: { type: "boolean", description: "Set to true when purchasing a subscription" },
+								quantity: { type: "number", description: "Quantity (always 1 for subscriptions)" },
+							},
+							required: ["productId"],
+						},
+					},
+				},
 			},
+		}
+	},
+	{
+		type: "function",
+		function: {
+			name: "getSubscriptions",
+			description: "Search for subscriptions",
+			parameters: {},
 		},
+	},
+	{
+		type: "function",
+		function: {
+			name: "cancelSubscriptionAtPeriodEnd",
+			description: "Schedules an active subscription to cancel at the end of the current billing period. The customer keeps access until the period ends. Always ask for confirmation before calling this tool.",
+			parameters: {
+				type: "object",
+				properties: {
+					subscriptionId: {
+						type: "number",
+						description: "The ID of the subscription to cancel at period end.",
+					},
+				},
+				required: ["subscriptionId"],
+			},
+		}
+	},
+	{
+		type: "function",
+		function: {
+			name: "cancelSubscriptionNow",
+			description: "Cancels a subscription immediately and revokes access right away. Only use this when the customer explicitly asks for immediate cancellation. Always ask for confirmation before calling this tool.",
+			parameters: {
+				type: "object",
+				properties: {
+					subscriptionId: {
+						type: "number",
+						description: "The ID of the subscription to cancel immediately.",
+					},
+				},
+				required: ["subscriptionId"],
+			},
+		}
+	},
+	{
+		type: "function",
+		function: {
+			name: "getMyOrders",
+			description: "Retrieves the currently logged-in customer's order history, including order status, total amount, date, and purchased items. Can optionally filter by product name or description.",
+			parameters: {
+				type: "object",
+				properties: {
+					searchString: {
+						type: "string",
+						description: "Optional product name or keyword to filter the customer's orders.",
+					},
+					limit: {
+						type: "number",
+						description: "Maximum number of orders to return (default 10).",
+					},
+					offset: {
+						type: "number",
+						description: "Number of orders to skip for pagination (default 0).",
+					},
+				},
+			},
+		}
 	},
 ];
 
@@ -226,45 +316,122 @@ const toolHandlers: Record<string, ToolHandler<any>> = {
 		return JSON.stringify({ items: validItems, total });
 	},
 
-	createCheckout: async (_args: Record<string, never>, context: ToolContext) => {
-		const items = context.cartItems ?? [];
-		if (items.length === 0) {
-			return JSON.stringify({ error: "Cannot checkout because your cart is empty." });
+	createCheckout: async (args, context) => {
+		try {
+			const isDirectCheckout = Boolean(args.items && args.items.length > 0);
+			const items: CheckoutItem[] = isDirectCheckout ? args.items! : context.cartItems;
+
+			if (items.length === 0) {
+				return JSON.stringify({error: "Cannot checkout because your cart is empty."});
+			}
+
+			const checkoutItems = await Promise.all(
+				items.map(async (item) => {
+					const product = await productService.getProductById(Number(item.productId));
+					if (!product) {
+						throw new AppError(`Product ${item.productId} was not found.`, 404);
+					}
+
+					const prices = product.Prices ?? [];
+					const selectedPrice =
+						item.priceId != null
+							? prices.find((p) => p.id === Number(item.priceId))
+							: prices.find((p) => p.type === (item.isSubscription ? "recurring" : "one_time"));
+
+					if (!selectedPrice) {
+						throw new AppError(
+							`No active ${item.isSubscription ? "subscription" : "one-time"} price found for ${product.name}.`,
+							400
+						);
+					}
+
+					return {
+						priceId: selectedPrice.id,
+						quantity: selectedPrice.type === "recurring" ? 1 : (item.quantity ?? 1),
+					};
+				})
+			);
+
+			const checkoutUrl = await stripeService.createCheckoutSession({
+				userId: context.userId,
+				items: checkoutItems,
+			});
+
+			context.checkoutUrl = checkoutUrl;
+
+			if (!isDirectCheckout) {
+				context.cartActions?.push({type: "CLEAR_CART"});
+			}
+
+			return JSON.stringify({success: true, checkoutUrl});
+		} catch (error) {
+			const message = error instanceof Error ? error.message : "Failed to create checkout session.";
+			return JSON.stringify({error: message});
+		}
+	},
+
+	getSubscriptions: async (_args: Record<string, never>, context: ToolContext) => {
+		return JSON.stringify(await subscriptionService.getMySubscriptions(context.userId));
+	},
+
+	cancelSubscriptionAtPeriodEnd: async (args, context) => {
+		const subscriptionId = Number(args.subscriptionId);
+		if (!Number.isInteger(subscriptionId) || subscriptionId <= 0) {
+			return JSON.stringify({ error: "A valid subscriptionId is required." });
 		}
 
-		const checkoutItems = await Promise.all(
-			items.map(async (item) => {
-				const product = await productService.getProductById(Number(item.productId));
-				if (!product) {
-					throw new Error(`Product ${item.productId} was not found.`);
-				}
-
-				const activePrice = product.Prices?.find((p) => p.active) ?? product.Prices?.at(0);
-				if (!activePrice) {
-					throw new Error(`No active price found for ${product.name}.`);
-				}
-
-				return {
-					priceId: activePrice.id,
-					quantity: item.quantity,
-				};
-			})
+		const subscription = await subscriptionService.cancelAtPeriodEndSubscription(
+			context.userId,
+			subscriptionId
 		);
-
-		const checkoutUrl = await stripeService.createCheckoutSession({
-			userId: context.userId,
-			items: checkoutItems,
-		});
-
-		context.checkoutUrl = checkoutUrl;
-		context.cartActions?.push({ type: "CLEAR_CART" });
 
 		return JSON.stringify({
 			success: true,
-			checkoutUrl,
+			message: "Subscription scheduled to cancel at the end of the current billing period.",
+			subscription: {
+				id: subscription.id,
+				status: subscription.status,
+				cancelAtPeriodEnd: subscription.cancelAtPeriodEnd,
+				currentPeriodEnd: subscription.currentPeriodEnd,
+			},
 		});
 	},
 
+	cancelSubscriptionNow: async (args, context) => {
+		const subscriptionId = Number(args.subscriptionId);
+		if (!Number.isInteger(subscriptionId) || subscriptionId <= 0) {
+			return JSON.stringify({ error: "A valid subscriptionId is required." });
+		}
+
+		const subscription = await subscriptionService.cancelSubscriptionNow(
+			context.userId,
+			subscriptionId
+		);
+
+		return JSON.stringify({
+			success: true,
+			message: "Subscription canceled immediately.",
+			subscription: {
+				id: subscription.id,
+				status: subscription.status,
+				canceledAt: subscription.canceledAt,
+			},
+		});
+	},
+
+	getMyOrders: async (args, context) => {
+		const limit = Math.min(Math.max(Number(args.limit ?? 10), 1), 25);
+		const offset = Math.max(Number(args.offset ?? 0), 0);
+
+		const result = await orderService.getUserOrders({
+			userId: context.userId,
+			searchString: args.searchString?.trim() || undefined,
+			limit,
+			offset,
+		});
+
+		return JSON.stringify(result);
+	}
 };
 
 export async function executeToolCall(name: string, rawArgs: string | undefined, context: ToolContext): Promise<string> {

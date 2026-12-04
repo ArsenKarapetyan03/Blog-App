@@ -1,12 +1,12 @@
 import { type ChatCompletionTool } from "openai/resources/chat/completions";
 import { sellerHelpers } from "./seller.helper.js";
-import { productService } from "@/services/product.service.js";
+import { type CreateProductParams, productService } from "@/services/product.service.js";
 import { stripeService } from "@/services/stripe/stripe.service.js";
 import type {
 	ArchiveProductArgs,
 	CreateProductArgs,
 	GetOneProductArgs,
-	GetOwnProductsArgs,
+	GetOwnProductsArgs, RecurringAmounts, RecurringIntervalKey,
 	SellerToolContext,
 	SellerToolHandler,
 	UpdateProductArgs,
@@ -131,6 +131,19 @@ export const sellerToolDefinitions: ChatCompletionTool[] = [
 			},
 		},
 	},
+	{
+		type: "function",
+		function: {
+			name: "checkSellerAccountStatus",
+			description:
+				"Checks whether the seller has a connected Stripe account and completed onboarding. Always call this before helping a user create a product.",
+			parameters: {
+				type: "object",
+				properties: {},
+				required: [],
+			},
+		}
+	},
 ];
 
 const sellerToolHandlers: Record<string, SellerToolHandler<any>> = {
@@ -143,6 +156,12 @@ const sellerToolHandlers: Record<string, SellerToolHandler<any>> = {
 			pendingAmount: balance.pendingAmount,
 			currency: balance.currency,
 		});
+	},
+
+	checkSellerAccountStatus: async (_args: Record<string, never>, context: SellerToolContext) => {
+		const status = await stripeService.checkSellerAccountStatus(context.sellerId);
+
+		return JSON.stringify(status);
 	},
 
 	getOwnProducts: async (args: GetOwnProductsArgs, context: SellerToolContext) => {
@@ -183,24 +202,67 @@ const sellerToolHandlers: Record<string, SellerToolHandler<any>> = {
 	},
 
 	createProduct: async (args: CreateProductArgs, context: SellerToolContext) => {
-		const name = String(args.name ?? "").trim();
-		const description = String(args.description ?? "").trim();
-		const price = Number(args.price);
-		const currency = String(args.currency ?? "usd").toLowerCase();
-
-		if (!name || !description || !Number.isFinite(price) || price <= 0) {
-			return JSON.stringify({ error: "Valid name, description, and positive price are required." });
+		const accountStatus = await stripeService.checkSellerAccountStatus(context.sellerId);
+		if (!accountStatus.isOnboardingComplete) {
+			return JSON.stringify({
+				error: "Seller onboarding is incomplete. Please connect and verify your Stripe account before creating products.",
+				status: accountStatus,
+			});
 		}
 
+		const name = String(args.name ?? "").trim();
+		const description = args.description ? String(args.description).trim() : undefined;
+		const currency = String(args.currency ?? "usd").toLowerCase();
+		const allowRecurring = Boolean(args.allowRecurring);
+
+		if (!name || !description) {
+			return JSON.stringify({ error: "Product name and description are required." });
+		}
+
+		const price = Number(args.price);
+		if (!Number.isFinite(price) || price <= 0) {
+			return JSON.stringify({ error: "A valid positive one-time price is required." });
+		}
 		const unitAmount = Math.round(price * 100);
 
-		const createdProduct = await productService.createProduct({
+		let recurringAmounts: RecurringAmounts | undefined;
+		if (allowRecurring && args.recurringPrices) {
+			recurringAmounts = {};
+			const intervals: RecurringIntervalKey[] = ["day", "week", "month", "year"];
+
+			for (const interval of intervals) {
+				const rawVal = args.recurringPrices[interval];
+				if (rawVal !== undefined && rawVal !== null) {
+					const parsedVal = Number(rawVal);
+					if (!Number.isFinite(parsedVal) || parsedVal <= 0) {
+						return JSON.stringify({ error: `Recurring ${interval} price must be a positive number.` });
+					}
+					recurringAmounts[interval] = Math.round(parsedVal * 100);
+				}
+			}
+
+			if (Object.keys(recurringAmounts).length === 0) {
+				recurringAmounts = undefined;
+			}
+		}
+
+		if (allowRecurring && !recurringAmounts) {
+			return JSON.stringify({
+				error: "When allowRecurring is true, provide at least one recurring price (day, week, month, or year).",
+			});
+		}
+
+		const payload: CreateProductParams = {
 			userId: context.sellerId,
 			name,
-			description,
+			...(description ? { description } : {}),
 			unitAmount,
 			currency,
-		});
+			allowRecurring,
+			...(recurringAmounts ? { recurringAmounts } : {}),
+		};
+
+		const createdProduct = await productService.createProduct(payload);
 
 		context.sellerActions?.push({
 			type: "PRODUCT_CREATED",

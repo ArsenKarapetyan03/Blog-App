@@ -3,14 +3,14 @@ import { AppError } from "@/utils/ErrorHandlers/app.error.js";
 import type { CartItem } from "@/services/aiChat/customer/customer.types.js";
 import { customerService } from "@/services/aiChat/customer/customer.service.js";
 
-export const getMessages = async (req: Request, res: Response) => {
+export const getCustomerMessages = async (req: Request, res: Response) => {
 	const userId = res.locals.user!.id;
 	const result = await customerService.getMessages(userId);
 
 	return res.status(200).json({ success: true, data: result });
 };
 
-export const sendChatMessage = async (req: Request, res: Response) => {
+export const sendCustomerChatMessage = async (req: Request, res: Response) => {
 	const userId = res.locals.user!.id;
 	const message = String(req.body?.message ?? "").trim();
 

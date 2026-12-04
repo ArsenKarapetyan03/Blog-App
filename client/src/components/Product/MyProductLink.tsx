@@ -6,7 +6,7 @@ export const MyProductLink = ({ product }: { product: Product }) => {
 	return (
 		<Link
 			key={product.id}
-			href={`/client/src/app/(marketplace)/my-products/${product.id}`}
+			href={`/seller-portal/${product.id}`}
 			className="flex flex-col justify-between rounded-xl border border-gray-200 bg-white p-6 shadow-sm transition hover:border-gray-300 hover:shadow-md dark:border-gray-800 dark:bg-gray-900 dark:hover:border-gray-700"
 		>
 			<div>

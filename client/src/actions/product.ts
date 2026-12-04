@@ -2,7 +2,6 @@
 
 import Cookies from "js-cookie";
 import { BASE_URL } from "@/config/api";
-import { Product } from "@/types/types";
 
 interface RecurringPricesDollars {
 	day: string;
@@ -26,7 +25,7 @@ interface CheckoutItemPayload {
 }
 
 export type UpdateProductPayload = Partial<Omit<CreateProductPayload, "description">> & {
-	productId: number | string,
+	productId: number,
 	description?: string | null;
 };
 
@@ -117,7 +116,7 @@ export const getProductById = async (productId: number | string) => {
 	}
 };
 
-export const getUserProducts = async (): Promise<Product[]> => {
+export const getUserProducts = async () => {
 	const response = await fetch(`${BASE_URL}/product/my`, {
 		method: "GET",
 		headers: getAuthHeaders(),
@@ -134,7 +133,10 @@ export const getUserProducts = async (): Promise<Product[]> => {
 		throw new Error(result.message || "Unable to fetch products");
 	}
 
-	return result.data || [];
+	return {
+		products: result.data.products,
+		totalPages: result.data.totalPages,
+	};
 };
 
 export const createProduct = async (payload: CreateProductPayload) => {

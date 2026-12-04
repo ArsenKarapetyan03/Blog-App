@@ -1,13 +1,17 @@
 "use client";
 
 import React, { useState, useRef, useEffect } from "react";
+import { usePathname, useRouter } from "next/navigation";
 import { MessageSquare, X, Send, Bot, User, Loader2, Sparkles } from "lucide-react";
 import { useCart } from "@/context/CartContext";
 import { useAuth } from "@/context/useAuth";
 import {
 	getAIChatMessages,
 	sendAIChatMessage,
-	CartItemPayload, useAiCartHandler,
+	CartItemPayload,
+	useAiCartHandler,
+	AssistantMode,
+	AiSellerAction,
 } from "@/actions/aiChat";
 
 export interface Message {
@@ -18,19 +22,53 @@ export interface Message {
 }
 
 interface AIAssistantProps {
+	mode?: AssistantMode;
 	title?: string;
 	subtitle?: string;
 	placeholder?: string;
 	initialMessage?: string;
+	onSellerAction?: (actions: AiSellerAction[]) => void;
 }
+
+const MODE_CONFIG: Record<
+	AssistantMode,
+	{ title: string; subtitle: string; placeholder: string; initialMessage: string }
+> = {
+	customer: {
+		title: "Shopping Assistant",
+		subtitle: "Online • Ready to help",
+		placeholder: "Ask about products or your cart...",
+		initialMessage: "Hi there! How can I help you with your products today?",
+	},
+	seller: {
+		title: "Seller Assistant",
+		subtitle: "Online • Store & Balance Manager",
+		placeholder: "Check balance, create, or update products...",
+		initialMessage: "Hi! Ask me to check your balance or manage your store products.",
+	},
+};
 
 export const AIAssistant: React.FC<AIAssistantProps> = (
 	{
-		title = "Shopping Assistant",
-		subtitle = "Online • Ready to help",
-		placeholder = "Ask about products or your cart...",
-		initialMessage = "Hi there! How can I help you with your products today?",
+		mode: explicitMode,
+		title,
+		subtitle,
+		placeholder,
+		initialMessage,
+		onSellerAction,
 	}) => {
+	const pathname = usePathname();
+	const router = useRouter();
+
+	const activeMode: AssistantMode =
+		explicitMode ?? (pathname?.startsWith("/seller") ? "seller" : "customer");
+
+	const defaults = MODE_CONFIG[activeMode];
+	const resolvedTitle = title ?? defaults.title;
+	const resolvedSubtitle = subtitle ?? defaults.subtitle;
+	const resolvedPlaceholder = placeholder ?? defaults.placeholder;
+	const resolvedInitialMessage = initialMessage ?? defaults.initialMessage;
+
 	const [isOpen, setIsOpen] = useState(false);
 	const [input, setInput] = useState("");
 	const [isLoading, setIsLoading] = useState(false);
@@ -38,7 +76,7 @@ export const AIAssistant: React.FC<AIAssistantProps> = (
 		{
 			id: "welcome-msg",
 			role: "assistant",
-			content: initialMessage,
+			content: resolvedInitialMessage,
 			timestamp: new Date(),
 		},
 	]);
@@ -56,8 +94,20 @@ export const AIAssistant: React.FC<AIAssistantProps> = (
 		}
 
 		let isMounted = true;
-		getAIChatMessages().then((history) => {
-			if (!isMounted || history.length === 0) {
+		getAIChatMessages(activeMode).then((history) => {
+			if (!isMounted) {
+				return;
+			}
+
+			if (history.length === 0) {
+				setMessages([
+					{
+						id: "welcome-msg",
+						role: "assistant",
+						content: resolvedInitialMessage,
+						timestamp: new Date(),
+					},
+				]);
 				return;
 			}
 
@@ -73,7 +123,7 @@ export const AIAssistant: React.FC<AIAssistantProps> = (
 		return () => {
 			isMounted = false;
 		};
-	}, [isAuthenticated]);
+	}, [isAuthenticated, activeMode, resolvedInitialMessage]);
 
 	useEffect(() => {
 		if (isOpen) {
@@ -109,15 +159,22 @@ export const AIAssistant: React.FC<AIAssistantProps> = (
 		setInput("");
 		setIsLoading(true);
 
-		const formattedItems: CartItemPayload[] = (cart ?? []).map((item) => ({
-			productId: Number(item.productId),
-			quantity: Number(item.quantity),
-		}));
+		const formattedItems: CartItemPayload[] =
+			activeMode === "customer"
+				? (cart ?? []).map((item) => ({
+					productId: Number(item.productId),
+					quantity: Number(item.quantity),
+				}))
+				: [];
 
-		const data = await sendAIChatMessage(trimmed, formattedItems);
+		const data = await sendAIChatMessage(trimmed, formattedItems, activeMode);
 		setIsLoading(false);
 
-		if (!data.reply && (!data.cartActions || data.cartActions.length === 0)) {
+		const hasActions =
+			(data.cartActions && data.cartActions.length > 0) ||
+			(data.sellerActions && data.sellerActions.length > 0);
+
+		if (!data.reply && !hasActions) {
 			setMessages((prev) => [
 				...prev,
 				{
@@ -130,7 +187,15 @@ export const AIAssistant: React.FC<AIAssistantProps> = (
 			return;
 		}
 
-		handleAiResponse(data);
+		if (activeMode === "customer") {
+			handleAiResponse(data);
+		} else if (data.sellerActions && data.sellerActions.length > 0) {
+			if (onSellerAction) {
+				onSellerAction(data.sellerActions);
+			} else {
+				router.refresh();
+			}
+		}
 
 		if (data.reply) {
 			setMessages((prev) => [
@@ -163,8 +228,8 @@ export const AIAssistant: React.FC<AIAssistantProps> = (
 								<Sparkles className="h-5 w-5"/>
 							</div>
 							<div>
-								<h3 className="text-sm font-semibold leading-tight">{title}</h3>
-								<p className="text-xs text-indigo-100">{subtitle}</p>
+								<h3 className="text-sm font-semibold leading-tight">{resolvedTitle}</h3>
+								<p className="text-xs text-indigo-100">{resolvedSubtitle}</p>
 							</div>
 						</div>
 						<button
@@ -247,7 +312,7 @@ export const AIAssistant: React.FC<AIAssistantProps> = (
 							value={input}
 							onChange={(e) => setInput(e.target.value)}
 							onKeyDown={handleKeyDown}
-							placeholder={placeholder}
+							placeholder={resolvedPlaceholder}
 							disabled={isLoading}
 							className="max-h-28 flex-1 resize-none rounded-xl border border-gray-300 bg-gray-50 px-3.5 py-2.5 text-sm text-gray-900 placeholder-gray-400 focus:border-indigo-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20 disabled:opacity-50"
 						/>

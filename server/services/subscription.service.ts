@@ -1,7 +1,6 @@
 import db from "@/models/index.js";
 import { AppError } from "@/utils/ErrorHandlers/app.error.js";
 import { stripe } from "@/lib/stripe.js";
-import { cancelAtPeriodEndSubscription, cancelSubscriptionNow } from "@/controllers/subscription.controller.js";
 
 const findSubscriptionWithSeller = async (userId: number, subscriptionId: number) => {
 	return await db.Subscription.findOne({
@@ -35,7 +34,7 @@ export const subscriptionService = {
 	getMySubscriptions: async (userId: number) => {
 		return await db.Subscription.findAll({
 			where: { userId },
-			attributes: { exclude: ["priceId", "stripeSubscriptionId", "updatedAt", "createdAt"] },
+			attributes: { exclude: ["priceId", "stripeSubscriptionId", "createdAt"] },
 			include: [
 				{
 					model: db.Price,
