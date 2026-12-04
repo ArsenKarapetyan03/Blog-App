@@ -8,6 +8,7 @@ const ai = new OpenAI({
 });
 
 const MODEL = "openai/gpt-oss-120b";
+//// another free model - openai/gpt-oss-120b    openai/gpt-oss-20b
 
 export async function runAiToolLoop<TContext>(
 	history: ChatCompletionMessageParam[],
